@@ -314,7 +314,8 @@ Before the main fit, the parameters can optionally be pre-fitted in blocks: firs
 contrast function. That cycle repeats until it stops moving the parameters -- until one
 cycle shifts them by less than \code{tolPrefitLoops} -- or until \code{maxPrefitLoops} cycles have
 run, whichever comes first. Pre-fitting is skipped entirely when \code{max.iter.prefit} is 0.
-The pre-fitting is what makes this specific to the Thomas process: the K-function of
-the unthinned Thomas process does not depend on \code{mu}, which is what justifies fitting
-\verb{(log kappa, log sigma)} against the K-function alone.
+The K-function of the unthinned Thomas process does not depend on \code{mu}, which is what
+justifies fitting \verb{(log kappa, log sigma)} against the K-function alone; that holds for
+any Neyman-Scott process, and \code{\link{min_contrast_trust_region_varGamma}} pre-fits
+the same way. See \code{\link{trust_region_prefit}}, which both share.
 }

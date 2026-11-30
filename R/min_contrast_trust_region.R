@@ -2,10 +2,11 @@
 #' @description
 #' Runs the trust region iteration to convergence over the coordinates named by
 #' `parFreeIndex`, holding the remaining entries of `params` fixed. This is the loop every
-#' kernel's optimizer is built on: in \code{\link{min_contrast_trust_region_thomas}} the
-#' pre-fitting blocks and the main fit differ only in which coordinates are free and how
-#' the contrast function is weighted, so they are the same call with different
-#' `parFreeIndex` and `wq`. Everything that depends on the kernel is reached through
+#' kernel's optimizer is built on: in \code{\link{min_contrast_trust_region_thomas}} and
+#' \code{\link{min_contrast_trust_region_varGamma}} the pre-fitting blocks (see
+#' \code{\link{trust_region_prefit}}) and the main fit differ only in which coordinates are
+#' free and how the contrast function is weighted, so they are the same call with
+#' different `parFreeIndex` and `wq`. Everything that depends on the kernel is reached through
 #' `kernelType`, in \code{\link{simulation_step}}.
 #'
 #' Each iteration simulates an ensemble at the current parameters, minimises the
@@ -313,6 +314,104 @@ trust_region_loop <- function(params, parFreeIndex, kernelType = "thomas", repRa
               x_seq = x_sequence[1:nSteps, , drop = FALSE],
               f_vals = f_vals[1:nSteps],
               update_evals = update_evaluations[seq_len(nSteps - 1)]))
+}
+
+#' Block-coordinate pre-fitting before the main trust region fit
+#' @description
+#' The warm start shared by \code{\link{min_contrast_trust_region_thomas}} and
+#' \code{\link{min_contrast_trust_region_varGamma}}. One cycle fits the kernel parameters
+#' `KIndex` against the K-function alone, then `log mu` against the full contrast
+#' function, each restricted to the coordinates in `parFreeIndex`. Cycles repeat until one
+#' moves the parameters by less than `tolPrefitLoops`, or until `maxPrefitLoops` cycles
+#' have run, whichever comes first. Each block is the same \code{\link{trust_region_loop}}
+#' as the main fit, only over fewer coordinates and with different contrast weights.
+#'
+#' Fitting the kernel parameters to the K-function alone rests on the K-function of an
+#' unthinned Neyman-Scott process with a Poisson number of daughters not depending on
+#' `mu`: it is \eqn{\pi r^2 + H(r)/\kappa}, where \eqn{H} is the distribution function of
+#' the distance between two daughters of the same parent, which only the kernel decides.
+#' That holds for the Thomas and the Variance gamma process alike. The thinning brings `mu`
+#' back in, which is why the blocks are cycled rather than each fitted once.
+#'
+#' @param params Full parameter vector to start from, as for \code{\link{trust_region_loop}}.
+#' @param parFreeIndex Indices of `params` the caller is estimating. Every block is
+#' restricted to these, and a block left with none of them is skipped.
+#' @param KIndex Indices of the kernel parameters, which the K-function block fits:
+#' `c(1, 2)` for the Thomas process and `c(1, 2, 4)` for the Variance gamma process, whose
+#' shape `nu` belongs to the kernel as much as its scale does.
+#' @param muIndex Index of `log mu` in `params`.
+#' @param wq Weights for the contrast function. The `mu` block uses them as they are, and
+#' the K-function block with the intensity weight `wq[1]` set to 0.
+#' @param max.iter.prefit Most iterations inside each block, passed to
+#' \code{\link{trust_region_loop}} as its `max.iter`.
+#' @param tolPrefitLoops Stop once a cycle moves the free parameters by less than this,
+#' Euclidean distance on the scale the optimizer works on. 0 always runs `maxPrefitLoops`
+#' cycles. See \code{\link{min_contrast_trust_region_thomas}}.
+#' @param maxPrefitLoops Most cycles to run.
+#' @param printProgress Set to TRUE to get updates on progress while running.
+#' @param ... Passed on to \code{\link{trust_region_loop}} for every block: everything it
+#' takes except `params`, `parFreeIndex`, `wq`, `max.iter`, `printProgress` and `label`,
+#' which this function sets itself.
+#'
+#' @return A list with `params` (the full parameter vector after the last cycle),
+#' `prefitResults` (one list per cycle, holding the \code{\link{trust_region_loop}} output
+#' of each block under its name, `K` or `mu`) and `prefitMoves` (the distance each cycle
+#' moved the parameters). Both are trimmed to the cycles that actually ran.
+trust_region_prefit <- function(params, parFreeIndex, KIndex, muIndex = 3, wq,
+                                max.iter.prefit, tolPrefitLoops, maxPrefitLoops,
+                                printProgress = FALSE, ...){
+  prefitBlocks <- list(K  = list(index = intersect(parFreeIndex, KIndex), wq = c(0, wq[2])),
+                       mu = list(index = intersect(parFreeIndex, muIndex), wq = wq))
+  prefitResults <- vector(mode = "list", length = maxPrefitLoops)
+  prefitMoves <- rep(NA_real_, maxPrefitLoops)
+  prefitLoopsRun <- 0
+
+  for(prefitLoop in seq_len(maxPrefitLoops)){
+    paramsBeforeLoop <- params
+    loopResults <- vector(mode = "list", length = length(prefitBlocks))
+    names(loopResults) <- names(prefitBlocks)
+
+    for(blockName in names(prefitBlocks)){
+      block <- prefitBlocks[[blockName]]
+      if(length(block$index) == 0){
+        next
+      }
+      if(printProgress){
+        print(paste0("Starting prefit cycle ", prefitLoop, " of at most ", maxPrefitLoops,
+                     ", fitting on ", blockName, ":"))
+      }
+      blockRes <- trust_region_loop(params = params, parFreeIndex = block$index,
+                                    wq = block$wq, max.iter = max.iter.prefit,
+                                    printProgress = printProgress,
+                                    label = paste0("prefit (", blockName, ")"), ...)
+      params <- blockRes$params
+      loopResults[[blockName]] <- blockRes
+    }
+    prefitResults[[prefitLoop]] <- loopResults
+    prefitLoopsRun <- prefitLoop
+
+    # How far the whole cycle moved the parameters, measured over every free coordinate
+    # rather than one block's: a cycle that leaves the kernel parameters where it found
+    # them but still shifts log mu has not settled. Once that movement drops below the
+    # tolerance the blocks have stopped making progress, and what is left is the joint
+    # adjustment the main fit does anyway, so there is nothing to gain from another
+    # cycle of them.
+    prefitMoves[prefitLoop] <- sqrt(sum((params[parFreeIndex] - paramsBeforeLoop[parFreeIndex])^2))
+    if(prefitMoves[prefitLoop] < tolPrefitLoops){
+      if(printProgress){
+        print(paste0("Prefit cycle ", prefitLoop, " moved the parameters by ",
+                     signif(prefitMoves[prefitLoop], 3), ", below tolPrefitLoops (",
+                     tolPrefitLoops, "). Moving on to the main fit."))
+      }
+      break
+    }
+  }
+
+  # Trimmed to the cycles that actually ran, so length() is that count and the caller is
+  # not handed trailing NULLs to filter out.
+  return(list(params = params,
+              prefitResults = prefitResults[seq_len(prefitLoopsRun)],
+              prefitMoves = prefitMoves[seq_len(prefitLoopsRun)]))
 }
 
 #' Simulation step in trust region optimization

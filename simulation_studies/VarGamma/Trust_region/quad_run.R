@@ -1,6 +1,6 @@
 # Trust region fits for the Variance gamma studies, the twin of
 # simulation_studies/Thomas/Trust_region/quad_run.R: 200 fits per study and thinning type
-# at each of nSims = 500, 1000, 5000 and 10000, with the quadratic trust step and no
+# at each of nSims = 500, 1000, 5000 and 10000, with the quadratic trust step and
 # pre-fitting, for studies 1-3 (nu = 1/2) and 4-6 (nu = 5/2) and all three thinning types.
 # Needs the data from data_generation.R.
 #
@@ -22,6 +22,10 @@ eta_trust <- 0.6
 
 studyNrs <- 1:6
 thinningTypes <- 1:3
+
+# Iterations allowed inside each pre-fitting block, by study. Studies 1-3 take the Thomas
+# studies' values, and 4-6 repeat them, since they repeat studies 1-3 at nu = 5/2.
+maxIterPrefit <- c(10, 10, 15, 10, 10, 15)
 
 if(dry_run){
   # The parent of tempdir() is the per-user temporary folder, which outlives this R
@@ -46,7 +50,8 @@ run_quad <- function(studyNr, thinningType){
   do.call(run_study, c(list(study = paste0("study", studyNr), variant = "quad",
                             start_params = start_params, par_varGamma = dat$par_varGamma,
                             rho_hat = dat$rho_hat, K_hat = dat$K_hat,
-                            thinningType = thinningType, eta_trust = eta_trust),
+                            thinningType = thinningType, eta_trust = eta_trust,
+                            max.iter.prefit = maxIterPrefit[studyNr]),
                        runSettings))
   # run_study has already saved every level, so there is no need to keep its fits in memory.
   invisible(NULL)

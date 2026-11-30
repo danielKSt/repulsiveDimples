@@ -13,9 +13,10 @@
 #' contrast function. That cycle repeats until it stops moving the parameters -- until one
 #' cycle shifts them by less than `tolPrefitLoops` -- or until `maxPrefitLoops` cycles have
 #' run, whichever comes first. Pre-fitting is skipped entirely when `max.iter.prefit` is 0.
-#' The pre-fitting is what makes this specific to the Thomas process: the K-function of
-#' the unthinned Thomas process does not depend on `mu`, which is what justifies fitting
-#' `(log kappa, log sigma)` against the K-function alone.
+#' The K-function of the unthinned Thomas process does not depend on `mu`, which is what
+#' justifies fitting `(log kappa, log sigma)` against the K-function alone; that holds for
+#' any Neyman-Scott process, and \code{\link{min_contrast_trust_region_varGamma}} pre-fits
+#' the same way. See \code{\link{trust_region_prefit}}, which both share.
 #'
 #' @param params Initial guess for parameters to estimate
 #' @param parFreeIndex Indices of parameters to estimate
@@ -266,79 +267,37 @@ min_contrast_trust_region_thomas <- function(params, parFreeIndex, repRange, thi
 
   # Prefit loop: ----
   # One cycle fits (log kappa, log sigma) against the K-function alone, then log mu on
-  # its own, both restricted to whatever the caller actually left free. Each block is
-  # the same trust region iteration as the main fit, only over fewer coordinates and
-  # with different contrast weights, so all three are the same call.
+  # its own, both restricted to whatever the caller actually left free. See
+  # trust_region_prefit, which the Variance gamma fit shares.
   prefitResults <- NULL
   prefitMoves <- NULL
   if((max.iter.prefit > 0) && (maxPrefitLoops > 0)){
-    prefitBlocks <- list(K  = list(index = intersect(parFreeIndex, c(1, 2)), wq = c(0, wq[2])),
-                         mu = list(index = intersect(parFreeIndex, 3),       wq = wq))
-    prefitResults <- vector(mode = "list", length = maxPrefitLoops)
-    prefitMoves <- rep(NA_real_, maxPrefitLoops)
-    prefitLoopsRun <- 0
-
-    for(prefitLoop in 1:maxPrefitLoops){
-      paramsBeforeLoop <- params
-      loopResults <- vector(mode = "list", length = length(prefitBlocks))
-      names(loopResults) <- names(prefitBlocks)
-
-      for(blockName in names(prefitBlocks)){
-        block <- prefitBlocks[[blockName]]
-        if(length(block$index) == 0){
-          next
-        }
-        if(printProgress){
-          print(paste0("Starting prefit cycle ", prefitLoop, " of at most ", maxPrefitLoops,
-                       ", fitting on ", blockName, ":"))
-        }
-        blockRes <- trust_region_loop(params = params, parFreeIndex = block$index,
-                                      kernelType = "thomas",
-                                      repRange = repRange, thinningType = thinningType,
-                                      rho_hat = rho_hat, K_hat = K_hat, r0 = r0,
-                                      xlims = xlims, ylims = ylims, nSims = nSims,
-                                      deltaInit = deltaInit, eta = eta, deltaMax = deltaMax,
-                                      deltaMin = deltaMin, wq = block$wq, normalized = normalized,
-                                      eta_trust = eta_trust, eta_converged = eta_converged,
-                                      validate.converged = validate.converged,
-                                      subsection_count = subsection_count.prefit,
-                                      line_iterations = line_iterations.prefit,
-                                      max.directions = max.directions.prefit,
-                                      carry.directions = carry.directions,
-                                      carry.ess_bounds = carry.ess_bounds,
-                                      method = method.prefit,
-                                      interp_fraction = interp_fraction.prefit,
-                                      bisection_iterations = bisection_iterations.prefit,
-                                      tol = tol, max.iter = max.iter.prefit,
-                                      printProgress = printProgress,
-                                      label = paste0("prefit (", blockName, ")"))
-        params <- blockRes$params
-        loopResults[[blockName]] <- blockRes
-      }
-      prefitResults[[prefitLoop]] <- loopResults
-      prefitLoopsRun <- prefitLoop
-
-      # How far the whole cycle moved the parameters, measured over every free coordinate
-      # rather than one block's: a cycle that leaves (log kappa, log sigma) where it found
-      # them but still shifts log mu has not settled. Once that movement drops below the
-      # tolerance the blocks have stopped making progress, and what is left is the joint
-      # adjustment the main fit does anyway, so there is nothing to gain from another
-      # cycle of them.
-      prefitMoves[prefitLoop] <- sqrt(sum((params[parFreeIndex] - paramsBeforeLoop[parFreeIndex])^2))
-      if(prefitMoves[prefitLoop] < tolPrefitLoops){
-        if(printProgress){
-          print(paste0("Prefit cycle ", prefitLoop, " moved the parameters by ",
-                       signif(prefitMoves[prefitLoop], 3), ", below tolPrefitLoops (",
-                       tolPrefitLoops, "). Moving on to the main fit."))
-        }
-        break
-      }
-    }
-
-    # Trimmed to the cycles that actually ran, so length() is that count and the caller is
-    # not handed trailing NULLs to filter out.
-    prefitResults <- prefitResults[seq_len(prefitLoopsRun)]
-    prefitMoves <- prefitMoves[seq_len(prefitLoopsRun)]
+    prefit <- trust_region_prefit(params = params, parFreeIndex = parFreeIndex,
+                                  KIndex = c(1, 2), muIndex = 3, wq = wq,
+                                  max.iter.prefit = max.iter.prefit,
+                                  tolPrefitLoops = tolPrefitLoops,
+                                  maxPrefitLoops = maxPrefitLoops,
+                                  printProgress = printProgress,
+                                  kernelType = "thomas",
+                                  repRange = repRange, thinningType = thinningType,
+                                  rho_hat = rho_hat, K_hat = K_hat, r0 = r0,
+                                  xlims = xlims, ylims = ylims, nSims = nSims,
+                                  deltaInit = deltaInit, eta = eta, deltaMax = deltaMax,
+                                  deltaMin = deltaMin, normalized = normalized,
+                                  eta_trust = eta_trust, eta_converged = eta_converged,
+                                  validate.converged = validate.converged,
+                                  subsection_count = subsection_count.prefit,
+                                  line_iterations = line_iterations.prefit,
+                                  max.directions = max.directions.prefit,
+                                  carry.directions = carry.directions,
+                                  carry.ess_bounds = carry.ess_bounds,
+                                  method = method.prefit,
+                                  interp_fraction = interp_fraction.prefit,
+                                  bisection_iterations = bisection_iterations.prefit,
+                                  tol = tol)
+    params <- prefit$params
+    prefitResults <- prefit$prefitResults
+    prefitMoves <- prefit$prefitMoves
   }
 
   # Main fit: ----

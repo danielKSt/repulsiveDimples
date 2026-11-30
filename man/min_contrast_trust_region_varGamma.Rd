@@ -24,14 +24,23 @@ min_contrast_trust_region_varGamma(
   eta_trust = 0.6,
   eta_converged = 0.99,
   validate.converged = FALSE,
-  subsection_count = 11,
-  line_iterations = 4,
-  max.directions = NULL,
+  subsection_count.main = 11,
+  subsection_count.prefit = 11,
+  line_iterations.main = 4,
+  line_iterations.prefit = 4,
+  max.directions.main = NULL,
+  max.directions.prefit = 1,
   carry.directions = FALSE,
   carry.ess_bounds = TRUE,
-  method = c("quadratic", "conjugate"),
-  interp_fraction = 0.25,
-  bisection_iterations = 10,
+  method.main = c("quadratic", "conjugate"),
+  method.prefit = c("quadratic", "conjugate"),
+  interp_fraction.main = 0.25,
+  interp_fraction.prefit = 0.25,
+  bisection_iterations.main = 10,
+  bisection_iterations.prefit = 10,
+  tolPrefitLoops = 0.05,
+  maxPrefitLoops = 6,
+  max.iter.prefit = 10,
   tol = 10^-8,
   max.iter = 1000,
   printProgress = FALSE
@@ -43,36 +52,37 @@ The shape \code{nu} is on its natural scale, since it can be negative. It is hel
 unless 4 is in \code{parFreeIndex}.}
 
 \item{parFreeIndex}{Indices of \code{params} to estimate. The default leaves \code{nu} fixed.
-If \code{nu} is freed, note that the trust region then mixes a multiplicative restriction
-on \verb{(kappa, scale, mu)} with an additive one on \code{nu}, and that
+If \code{nu} is freed, it is pre-fitted together with \verb{(log kappa, log scale)} in the
+K-function block. Note too that the trust region then mixes a multiplicative
+restriction on \verb{(kappa, scale, mu)} with an additive one on \code{nu}, and that
 \code{\link[spatstat.random]{rVarGamma}} cannot simulate at \code{nu <= -1/2}.}
 
-\item{repRange}{Repulsion range.}
+\item{repRange}{Repulsion range}
 
 \item{thinningType}{Type of Matern thinning, 1, 2 or 3, see \code{\link{matern.thinning}}.
 It only changes how the ensembles are simulated. The importance sampling weights are
 taken over the parents and the unthinned daughters, and the thinning does not depend
 on \verb{(kappa, scale, mu, nu)}, so the same weights are valid for every type.}
 
-\item{rho_hat}{Estimated intensity for data.}
+\item{rho_hat}{Estimated intensity for data}
 
-\item{K_hat}{Estimated K-function for data.}
+\item{K_hat}{Estimated K-function for data}
 
-\item{xlims}{Simulation window x limits.}
+\item{xlims}{Simulation window x limits}
 
-\item{ylims}{Simulation window y limits.}
+\item{ylims}{Simulation window y limits}
 
-\item{nSims}{Number of simulations per iteration.}
+\item{nSims}{Number of simulations}
 
-\item{deltaInit}{Initial trust radius.}
+\item{deltaInit}{Initial trust radius}
 
-\item{eta}{Trust region parameter.}
+\item{eta}{Trust region parameter}
 
-\item{deltaMax}{Greatest trust region radius allowed.}
+\item{deltaMax}{Greatest trust region radius allowed}
 
-\item{deltaMin}{Convergence tolerance for trust region radius.}
+\item{deltaMin}{Convergence tolerance for trust region radius}
 
-\item{wq}{Weights for contrast function.}
+\item{wq}{Weights for contrast function}
 
 \item{r0}{Smallest radius included in the contrast. Rows of \code{K_hat} with a radius below \code{r0}
 are dropped before fitting, so the K part of the contrast is integrated from \code{r0} to
@@ -81,9 +91,7 @@ the largest radius of \code{K_hat}. The default 0 uses all of \code{K_hat}.}
 \item{normalized}{Normalize IS weights?}
 
 \item{eta_trust}{Smallest effective sample size, as a fraction of \code{nSims}, an iterate
-proposed by \code{\link{trust_step}} is allowed to have. Iterates the importance
-sampling cannot support at that level are rejected inside the trust step rather than
-being proposed at all.}
+proposed by \code{\link{trust_step}} is allowed to have. Between 0 and 1.}
 
 \item{eta_converged}{Effective sample size, as a fraction of \code{nSims}, at or above
 which the fit is taken to have converged: once the iterate \code{\link{trust_step}}
@@ -140,15 +148,22 @@ A large spread in the contrast across repeat ensembles at the fitted parameters 
 worth checking separately: it means \code{nSims} is too small for the accept/reject decision
 itself to be meaningful.}
 
-\item{subsection_count}{Points per line search grid inside \code{\link{trust_step}},
-at least 5.}
+\item{subsection_count.main, subsection_count.prefit}{Points per line search grid inside
+\code{\link{trust_step}}, at least 5, for the main fit and for the pre-fitting blocks
+respectively.}
 
-\item{line_iterations}{How many times each line search refines its grid.}
+\item{line_iterations.main, line_iterations.prefit}{How many times each line search
+refines its grid, for the main fit and for the pre-fitting blocks. Each round brackets
+the current minimum two points out on either side, so the searched span shrinks by
+\code{4/(subsection_count - 1)} per round and the cost of a line search is
+\code{(line_iterations + 1) * subsection_count} evaluations.}
 
-\item{max.directions}{How many times \code{\link{trust_step}} may update its conjugate
-direction set. \code{NULL} (the default, as for the main fit of
-\code{\link{min_contrast_trust_region_thomas}}) means \code{2*length(parFreeIndex) - 1}.
-Only used when \code{method = "conjugate"}.}
+\item{max.directions.main, max.directions.prefit}{How many times
+\code{\link{trust_step}} may update its conjugate direction set, for the main fit and
+for the pre-fitting blocks. \code{NULL} means \code{2*length(parFreeIndex) - 1}. The defaults,
+\code{NULL} for the main fit and 1 for the pre-fitting, are those of
+\code{\link{min_contrast_trust_region_thomas}}, see there for why. Only used when the
+corresponding \code{method} is \code{"conjugate"}.}
 
 \item{carry.directions}{Keep \code{\link{trust_step}}'s conjugate direction set from
 one iteration to the next (\code{TRUE}) instead of rebuilding it from the coordinate axes on
@@ -202,28 +217,84 @@ bounds in all 24 of those comparisons, and it has to be, since a point the bound
 is one the search would have evaluated and rejected. What carrying changes is only
 whether it is paid for.}
 
-\item{method}{Which \code{\link{trust_step}} method to use, \code{"quadratic"} (the
-default) or \code{"conjugate"} (the original method, and the default until 2026-09-24). See
-\code{\link{trust_step}}. \code{subsection_count}, \code{line_iterations}, \code{max.directions} and
-\code{carry.directions} only apply to the conjugate step.}
+\item{method.main, method.prefit}{Which \code{\link{trust_step}} method to use, for the
+main fit and for the pre-fitting blocks respectively. \code{"quadratic"} (the default) fits
+a quadratic model to a set of interpolation points and minimises that, in the manner of
+UOBYQA (Powell 2002); \code{"conjugate"} (the original method, and the default until
+2026-09-24) sweeps conjugate direction line searches in the manner of Powell (1964).
+See \code{\link{trust_step}} for what separates them and for the paired comparison the
+default rests on -- in short, the quadratic step is about five times cheaper and ahead
+at equal cost, while the conjugate step reaches a lower error at large \code{nSims} if the
+compute is there -- and \code{\link{trust_step_quadratic}} for what it has to do about
+the effective sample size requirement that the conjugate step can ignore.
 
-\item{interp_fraction}{How much of the supported box
-\code{\link{trust_step_quadratic}} spreads its interpolation points over. Ignored when
-\code{method} is \code{"conjugate"}.}
+The line search settings (\verb{subsection_count.*}, \verb{line_iterations.*},
+\verb{max.directions.*}) and \code{carry.directions} only apply to the conjugate step, and do
+nothing at the default.
 
-\item{bisection_iterations}{Bisection steps per ray search inside
-\code{\link{trust_step_quadratic}}. Ignored when \code{method} is \code{"conjugate"}.}
+They are split for the same reason the line search settings are: the pre-fitting blocks
+have one and two free parameters, where a quadratic model needs only three and six
+interpolation points, while the main fit has three and needs ten. Nothing has been
+measured about which method suits which phase.}
 
-\item{tol}{Convergence tolerance.}
+\item{interp_fraction.main, interp_fraction.prefit}{How much of the supported box
+\code{\link{trust_step_quadratic}} spreads its interpolation points over, for the main
+fit and for the pre-fitting blocks. Ignored when the corresponding \code{method} is
+\code{"conjugate"}. See \code{\link{trust_step_quadratic}}, where this is the argument that
+most affects how good the resulting step is.}
 
-\item{max.iter}{Maximum iterations.}
+\item{bisection_iterations.main, bisection_iterations.prefit}{Bisection steps per ray
+search inside \code{\link{trust_step_quadratic}}, for the main fit and for the
+pre-fitting blocks. Ignored when the corresponding \code{method} is \code{"conjugate"}.}
 
-\item{printProgress}{Set to TRUE to get updates on progress while running.}
+\item{tolPrefitLoops}{Stop pre-fitting once one full cycle moves the parameters by less
+than this, and go on to the main fit for the final adjustments. The distance is
+Euclidean, on the log scale the optimizer works on, taken over every coordinate in
+\code{parFreeIndex} between the vector entering the cycle and the vector leaving it. Set to 0
+to disable the check and always run \code{maxPrefitLoops} cycles.
+
+Pre-fitting is a block-coordinate warm start, so the useful question is whether it is
+still making progress, not whether it has converged; a tolerance is the natural way to
+ask that, since the cycles settle geometrically and a fixed count cannot know where.
+Measured over study1's saved fits (200 fits per ensemble size, four cycles each), the
+median distance moved per cycle ran 0.93, 0.21, 0.08, 0.03 at \code{nSims = 10000} and
+0.88, 0.25, 0.13, 0.07 at \code{nSims = 500}. Replaying this rule over those same movements,
+the default of 0.05 stops at cycle 3 or 4 for 86\% of fits at \code{nSims = 10000} (14\% and
+72\%) and 83\% at \code{nSims = 5000} (27\% and 56\%), leaving the rest to \code{maxPrefitLoops}.
+
+Two things to watch. A small ensemble makes the blocks noisy enough to stop early by
+accident: at \code{nSims = 500} the same tolerance ends 3\% of fits after the \emph{first} cycle
+and another 5\% after the second, which at a median first-cycle movement of 0.88 is
+plainly the noise and not a settled fit. And tightening much below 0.01 is not useful
+in the other direction, because by then the cycle-to-cycle movement is the sampling
+error of the block fits rather than progress, so the tolerance simply never fires and
+\code{maxPrefitLoops} decides after all.}
+
+\item{maxPrefitLoops}{Most pre-fitting cycles to run, where one cycle is a pure
+K-function fit of \verb{(log kappa, log sigma)} followed by a fit of \verb{log mu} alone. This is
+a cap on \code{tolPrefitLoops} rather than the usual stopping rule, and the default of 6 sits
+above where that tolerance normally fires so that it rarely binds -- on study1 it would
+have caught the 14\% of fits at \code{nSims = 10000} that the tolerance did not. Ignored when
+\code{max.iter.prefit} is 0.}
+
+\item{max.iter.prefit}{How many iterations to do at most inside each pre-fitting block.
+Set to 0 to skip pre-fitting altogether.}
+
+\item{tol}{Convergence tolerance}
+
+\item{max.iter}{Maximum iterations}
+
+\item{printProgress}{Set to TRUE to get updates on progress while running}
 }
 \value{
-A list with \code{params} (the matrix of free-coordinate iterates, one row per
-step), \code{f_vals} (the contrast value at each iterate) and \code{update_evals} (the per-step
-\code{\link{trust_step}} and \code{\link{evaluate_improvement}} output).
+A list with \code{params} (the matrix of free-coordinate iterates of the main fit,
+one row per step), \code{f_vals} (the contrast value at each iterate), \code{update_evals} (the
+per-step \code{\link{trust_step}} and \code{\link{evaluate_improvement}} output),
+\code{prefitResults} (the same three quantities for each pre-fitting block, or \code{NULL} when no
+pre-fitting was done), and \code{prefitMoves} (the distance each pre-fitting cycle moved the
+parameters, the series \code{tolPrefitLoops} is tested against). Both prefit entries are
+trimmed to the cycles that actually ran, as for
+\code{\link{min_contrast_trust_region_thomas}}.
 }
 \description{
 Minimum contrast estimation of a Matern thinned Variance gamma process using a
@@ -234,8 +305,18 @@ region by re-weighting that one ensemble with importance sampling (see
 \code{\link{trust_step}}), and then re-simulates at the candidate to decide whether
 to accept the step (see \code{\link{evaluate_improvement}}).
 
-Unlike \code{\link{min_contrast_trust_region_thomas}} there is no pre-fitting: the
-Thomas pre-fitting rests on the unthinned Thomas K-function not depending on \code{mu},
-which is not expected of the Variance gamma process, so this is a single call to
-\code{\link{trust_region_loop}} over \code{parFreeIndex}.
+Before the main fit, the parameters can optionally be pre-fitted in blocks, exactly as
+in \code{\link{min_contrast_trust_region_thomas}}: first the kernel parameters
+\verb{(log kappa, log scale)}, and \code{nu} too if it is free, against the K-function alone,
+then \verb{log mu} against the full contrast function. That cycle repeats until one cycle
+shifts the parameters by less than \code{tolPrefitLoops}, or until \code{maxPrefitLoops} cycles
+have run, whichever comes first. Pre-fitting is skipped entirely when \code{max.iter.prefit}
+is 0. It rests on the K-function of the unthinned process not depending on \code{mu}, which
+holds for the Variance gamma process as for any Neyman-Scott process, see
+\code{\link{trust_region_prefit}}.
+
+The arguments split into \code{.main} and \code{.prefit} versions are those of
+\code{\link{min_contrast_trust_region_thomas}}, with the same defaults. The measurements
+quoted in their documentation were all made on the Thomas studies, and none has been
+repeated for the Variance gamma process.
 }

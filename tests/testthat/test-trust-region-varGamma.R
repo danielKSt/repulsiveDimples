@@ -63,20 +63,71 @@ test_that("contrast_is picks the varGamma weights from the ensemble", {
   expect_true(cached$ess < f$nSims)
 })
 
-test_that("min_contrast_trust_region_varGamma runs and leaves nu fixed by default", {
+vg_fit <- function(..., parFreeIndex = c(1, 2, 3), max.iter.prefit = 2, seed = 4) {
   f <- vg_fixture()
   old <- options(mc.cores = 1)
   on.exit(options(old), add = TRUE)
-  set.seed(4)
-  res <- min_contrast_trust_region_varGamma(params = f$params, repRange = f$repRange,
-                                            rho_hat = f$rho_hat, K_hat = f$K_hat,
-                                            xlims = f$xlims, ylims = f$ylims,
-                                            nSims = f$nSims, deltaInit = 0.2, eta = 0.05,
-                                            deltaMax = 1, wq = c(1, 1/4), eta_trust = 0.5,
-                                            max.iter = 3, bisection_iterations = 4)
+  set.seed(seed)
+  min_contrast_trust_region_varGamma(params = f$params, parFreeIndex = parFreeIndex,
+                                     repRange = f$repRange,
+                                     rho_hat = f$rho_hat, K_hat = f$K_hat,
+                                     xlims = f$xlims, ylims = f$ylims,
+                                     nSims = f$nSims, deltaInit = 0.2, eta = 0.05,
+                                     deltaMax = 1, wq = c(1, 1/4), eta_trust = 0.5,
+                                     max.iter = 3, max.iter.prefit = max.iter.prefit,
+                                     bisection_iterations.main = 4,
+                                     bisection_iterations.prefit = 4, ...)
+}
+
+test_that("min_contrast_trust_region_varGamma runs and leaves nu fixed by default", {
+  f <- vg_fixture()
+  res <- vg_fit(tolPrefitLoops = 0, maxPrefitLoops = 2)
   expect_equal(ncol(res$params), 3L)
   expect_equal(nrow(res$params), length(res$f_vals))
   expect_true(all(is.finite(res$f_vals)))
+  # nu is not free, so no block may move it, and the K-function block is (kappa, scale).
+  expect_length(res$prefitResults, 2L)
+  for (loop in res$prefitResults) {
+    expect_equal(ncol(loop$K$x_seq), 2L)
+    expect_equal(ncol(loop$mu$x_seq), 1L)
+    expect_equal(loop$K$params[4], f$params[4])
+    expect_equal(loop$mu$params[4], f$params[4])
+  }
+})
+
+test_that("the varGamma pre-fitting fits a free nu in the K-function block", {
+  # The K-function of the unthinned process depends on nu through the kernel, and not on
+  # mu, so nu goes with (kappa, scale) and the mu block stays one-dimensional.
+  f <- vg_fixture()
+  res <- vg_fit(parFreeIndex = c(1, 2, 3, 4), tolPrefitLoops = 0, maxPrefitLoops = 1)
+  K_block <- res$prefitResults[[1]]$K
+  mu_block <- res$prefitResults[[1]]$mu
+  expect_equal(ncol(K_block$x_seq), 3L)
+  expect_equal(ncol(mu_block$x_seq), 1L)
+  # Each block holds the coordinates outside it where it found them.
+  expect_equal(K_block$params[3], f$params[3])
+  expect_equal(mu_block$params[c(1, 2, 4)], K_block$params[c(1, 2, 4)])
+  expect_equal(ncol(res$params), 4L)
+})
+
+test_that("the varGamma pre-fitting hands the main fit where it ended", {
+  res <- vg_fit(tolPrefitLoops = 0, maxPrefitLoops = 2)
+  last <- res$prefitResults[[2]]$mu$params
+  expect_equal(unname(res$params[1, ]), unname(last[1:3]))
+  expect_equal(res$prefitMoves[2],
+               sqrt(sum((last[1:3] - res$prefitResults[[1]]$mu$params[1:3])^2)))
+})
+
+test_that("skipping the varGamma pre-fitting leaves both prefit slots NULL", {
+  f <- vg_fixture()
+  res <- vg_fit(max.iter.prefit = 0)
+  expect_null(res$prefitResults)
+  expect_null(res$prefitMoves)
+  expect_equal(unname(res$params[1, ]), unname(f$params[1:3]))
+})
+
+test_that("the varGamma fit rejects a negative tolPrefitLoops", {
+  expect_error(vg_fit(tolPrefitLoops = -1), "tolPrefitLoops")
 })
 
 test_that("min_contrast_trust_region_varGamma refuses a Thomas-length parameter vector", {

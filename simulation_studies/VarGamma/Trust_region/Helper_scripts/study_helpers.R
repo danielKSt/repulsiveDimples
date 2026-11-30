@@ -7,7 +7,8 @@
 # differ, and the Thomas copy is the provenance of results that are already saved.
 #
 # Parameters are (kappa, scale, mu, nu), with nu fixed at the value the data were
-# simulated with. There is no pre-fitting, see min_contrast_trust_region_varGamma.
+# simulated with. The fits pre-fit (kappa, scale) and mu in blocks before the main fit, as
+# the Thomas studies do, see min_contrast_trust_region_varGamma.
 
 # Load libraries
 suppressPackageStartupMessages({
@@ -134,12 +135,16 @@ study_start_params <- function(K_hat_unions, par_varGamma, rho_hat){
 }
 
 # One timed fit, with the settings every Variance gamma trust region study shares. These
-# are the Thomas studies' main fit settings, except that eta_trust is an argument.
+# are the Thomas studies' quadratic settings, pre-fitting included, except that eta_trust
+# is an argument.
+#
+# max.iter.prefit iterations allowed inside each pre-fitting block, which differs by study
+# maxPrefitLoops  most pre-fitting cycles, a cap on the package's tolPrefitLoops
 #
 # The seed is not set here: the caller sets it, and should also have set
 # options(mc.cores = 1), see run_study for why.
 fit_trust_region <- function(start_params, par_varGamma, rho_hat, K_hat, nSims, thinningType,
-                             eta_trust){
+                             eta_trust, max.iter.prefit, maxPrefitLoops = 8){
   # Timed inside the worker and around the fit alone. `secs` is what the study costs in
   # practice, inflated by whatever the sibling workers are doing, and `cpu_secs` is the
   # work this fit actually did.
@@ -153,7 +158,10 @@ fit_trust_region <- function(start_params, par_varGamma, rho_hat, K_hat, nSims, 
                                             deltaMin = 0.0001, wq = c(1000, 1/4),
                                             normalized = TRUE, eta_trust = eta_trust,
                                             eta_converged = 0.999, validate.converged = FALSE,
-                                            method = "quadratic",
+                                            method.main = "quadratic",
+                                            method.prefit = "quadratic",
+                                            maxPrefitLoops = maxPrefitLoops,
+                                            max.iter.prefit = max.iter.prefit,
                                             tol = 10^-8, max.iter = 30, printProgress = FALSE)
   el  <- proc.time() - t0
   res$secs     <- unname(el[["elapsed"]])
@@ -168,11 +176,14 @@ fit_trust_region <- function(start_params, par_varGamma, rho_hat, K_hat, nSims, 
 # thinningType   the Matern thinning type, 1, 2 or 3. It also decides the folder the results
 #                are saved in, so it has no default.
 # eta_trust      passed to the fit, see min_contrast_trust_region_varGamma
+# max.iter.prefit iterations allowed inside each pre-fitting block, which differs by study
+# maxPrefitLoops  most pre-fitting cycles, see fit_trust_region
 #
 # Each level is saved as it finishes, and the level files are deleted once the combined
 # file is saved, as for the Thomas studies.
 run_study <- function(study, variant, start_params, par_varGamma, rho_hat, K_hat,
-                      thinningType, eta_trust, nRuns = 200, nCores = 32,
+                      thinningType, eta_trust, max.iter.prefit, maxPrefitLoops = 8,
+                      nRuns = 200, nCores = 32,
                       nSimsLevels = c(500, 1000, 5000, 10000),
                       seedBases = c(10000, 20000, 30000, 40000)){
   fit_one <- function(i, nSims, seedBase){
@@ -183,7 +194,8 @@ run_study <- function(study, variant, start_params, par_varGamma, rho_hat, K_hat
     set.seed(seedBase + i)
     fit_trust_region(start_params = start_params, par_varGamma = par_varGamma,
                      rho_hat = rho_hat, K_hat = K_hat, nSims = nSims,
-                     thinningType = thinningType, eta_trust = eta_trust)
+                     thinningType = thinningType, eta_trust = eta_trust,
+                     max.iter.prefit = max.iter.prefit, maxPrefitLoops = maxPrefitLoops)
   }
 
   run_level <- function(nSims, seedBase){
@@ -191,8 +203,8 @@ run_study <- function(study, variant, start_params, par_varGamma, rho_hat, K_hat
     t0  <- Sys.time()
     res <- mcprogress::pmclapply(seq_len(nRuns), fit_one, nSims = nSims, seedBase = seedBase,
                                  mc.cores = nCores, mc.preschedule = FALSE)
-    save(res, nRuns, nSims, seedBase, thinningType, eta_trust, start_params, par_varGamma,
-         rho_hat, K_hat, file = level_file(nSims))
+    save(res, nRuns, nSims, seedBase, thinningType, eta_trust, max.iter.prefit, maxPrefitLoops,
+         start_params, par_varGamma, rho_hat, K_hat, file = level_file(nSims))
     ok <- !vapply(res, inherits, logical(1), "try-error")
     timing <- if(any(ok)){
       perFit <- vapply(res[ok], function(f) f$secs, numeric(1))
@@ -221,8 +233,9 @@ run_study <- function(study, variant, start_params, par_varGamma, rho_hat, K_hat
   }
   # One element per ensemble size, each list(res = <fits>, nSims = <size>), the shape the
   # Thomas results_analysis_helpers.R expects.
-  save(res, nRuns, thinningType, eta_trust, seedBases, start_params, par_varGamma, rho_hat,
-       K_hat, file = paste0(resFolder, study, "_", variant, ".RDa"))
+  save(res, nRuns, thinningType, eta_trust, max.iter.prefit, maxPrefitLoops, seedBases,
+       start_params, par_varGamma, rho_hat, K_hat,
+       file = paste0(resFolder, study, "_", variant, ".RDa"))
   file.remove(level_file(unique(nSimsLevels)))
   return(invisible(res))
 }

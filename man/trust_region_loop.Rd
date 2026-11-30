@@ -237,10 +237,11 @@ step), \code{f_vals} (contrast value at each iterate) and \code{update_evals} (t
 \description{
 Runs the trust region iteration to convergence over the coordinates named by
 \code{parFreeIndex}, holding the remaining entries of \code{params} fixed. This is the loop every
-kernel's optimizer is built on: in \code{\link{min_contrast_trust_region_thomas}} the
-pre-fitting blocks and the main fit differ only in which coordinates are free and how
-the contrast function is weighted, so they are the same call with different
-\code{parFreeIndex} and \code{wq}. Everything that depends on the kernel is reached through
+kernel's optimizer is built on: in \code{\link{min_contrast_trust_region_thomas}} and
+\code{\link{min_contrast_trust_region_varGamma}} the pre-fitting blocks (see
+\code{\link{trust_region_prefit}}) and the main fit differ only in which coordinates are
+free and how the contrast function is weighted, so they are the same call with
+different \code{parFreeIndex} and \code{wq}. Everything that depends on the kernel is reached through
 \code{kernelType}, in \code{\link{simulation_step}}.
 
 Each iteration simulates an ensemble at the current parameters, minimises the
