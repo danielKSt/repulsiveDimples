@@ -147,13 +147,13 @@ test_that("both estimators lay snapshots out on the same union window", {
   pat <- one_pattern()
   m <- 3; spacing <- 5
 
-  win <- spatstat.geom::owin(c(0, sidelength), c(0, sidelength))
-  for (t_ind in seq_len(m - 1)) {
-    win <- spatstat.geom::union.owin(
-      win,
-      spatstat.geom::owin(xrange = c(spacing*t_ind*sidelength, (spacing*t_ind+1)*sidelength),
-                          yrange = c(spacing*t_ind*sidelength, (spacing*t_ind+1)*sidelength)))
-  }
+  # One exact square per box. union.owin would round the corners to polyclip's integer
+  # grid, which moves the window by about 1e-9 relative even for three boxes, see
+  # union_window.
+  win <- spatstat.geom::owin(poly = lapply(seq_len(m) - 1, function(t_ind) {
+    a <- spacing*t_ind*sidelength
+    list(x = c(a, a + sidelength, a + sidelength, a), y = c(a, a, a + sidelength, a + sidelength))
+  }))
   pts <- pat[, 1:2]
   for (t_ind in 2:m) pts <- rbind(pts, pat[, 1:2] + spacing*(t_ind-1)*sidelength)
   by_hand <- spatstat.geom::ppp(x = pts$x, y = pts$y, window = win)
@@ -224,4 +224,101 @@ test_that("intensity_est is unaffected by the number of snapshots", {
                                timescale = 1),
                  one, tolerance = 1e-12)
   }
+})
+
+test_that("every form of empty snapshot is skipped like the numeric sentinel", {
+  # The simulators return data.frame(), with no columns at all, for an empty pattern, and
+  # both union estimators used to take `[, 1:2]` of it, which fails with "undefined
+  # columns selected", so an ensemble with a single empty pattern crashed the estimate.
+  # The turbulence data store their empty snapshots as NULL.
+  pat <- one_pattern()
+  half <- pat[pat$x < sidelength/2, ]
+  ref_inp <- list(pat, 0, half)
+  ref_K   <- K_est.unions(points_input = ref_inp, l = sidelength, spacing = 5,
+                          r_vec = r_vec, timescale = 1)
+  ref_pcf <- suppressWarnings(
+    pcf_est.unions(points_input = ref_inp, bw = 0.15, l = sidelength, spacing = 5,
+                   rMax = 3, dr = 0.05, timescale = 1))
+
+  empties <- list(no_columns = data.frame(), no_rows = pat[0, ], null = NULL,
+                  numeric_zero = numeric(0))
+  for (name in names(empties)) {
+    inp <- list(pat, empties[[name]], half)
+    # list(a, NULL, b) keeps the NULL as an element, which is the case to test.
+    expect_length(inp, 3)
+    expect_equal(K_est.unions(points_input = inp, l = sidelength, spacing = 5,
+                              r_vec = r_vec, timescale = 1)$trans,
+                 ref_K$trans, tolerance = 1e-12, info = name)
+    expect_equal(suppressWarnings(
+                   pcf_est.unions(points_input = inp, bw = 0.15, l = sidelength,
+                                  spacing = 5, rMax = 3, dr = 0.05, timescale = 1))$iso,
+                 ref_pcf$iso, tolerance = 1e-12, info = name)
+  }
+})
+
+test_that("pcf_est.unions accepts an empty first snapshot", {
+  # The old code took the first snapshot that was not a bare number as the start of the
+  # combined pattern, so a leading data.frame() failed even when the rest held points.
+  pat <- one_pattern()
+  expect_no_error(suppressWarnings(
+    pcf_est.unions(points_input = list(data.frame(), pat), bw = 0.15, l = sidelength,
+                   spacing = 5, rMax = 3, dr = 0.05, timescale = 1)))
+})
+
+test_that("pcf_est.unions says so when there are no points to estimate from", {
+  expect_error(
+    pcf_est.unions(points_input = list(data.frame(), NULL, 0), bw = 0.15, l = sidelength,
+                   spacing = 5, rMax = 3, dr = 0.05, timescale = 1),
+    "at least two points")
+})
+
+test_that("snapshot_points reads simulator output with saveparents = TRUE", {
+  set.seed(99)
+  sim <- rThomas_matern_thinned(kappa = 0.1234, scale = 0.8, mu = 16.2075,
+                                repulsionRange = 0.4,
+                                xlims = c(0, sidelength), ylims = c(0, sidelength),
+                                saveparents = TRUE)
+  expect_equal(snapshot_points(sim), data.frame(x = sim$thinned$x, y = sim$thinned$y))
+})
+
+# 1000 copies of [0, 15]^2 with spacing 5 is the vignette's simulated ensemble, where
+# union.owin's rounding to polyclip's integer grid moved box edges by around 0.01 and
+# rejected the points that close to an edge.
+edge_points <- function(l, d) {
+  data.frame(x = c(d, l - d, l/2, l/2, l/3), y = c(l/2, l/2, d, l - d, l/3))
+}
+
+test_that("a large union window is exact", {
+  m <- 1000; l <- 15; spacing <- 5
+  win <- union_window(nBoxes = m, l = l, spacing = spacing)
+  expect_equal(spatstat.geom::area(win), m*l^2, tolerance = 1e-12)
+
+  # Points just inside every box's four edges are inside, and points just outside are not.
+  offsets <- spacing*(seq_len(m) - 1)*l
+  d <- 1e-6
+  inner <- do.call(rbind, lapply(offsets, function(a) edge_points(l, d) + a))
+  outer <- do.call(rbind, lapply(offsets, function(a) edge_points(l, -d) + a))
+  expect_true(all(spatstat.geom::inside.owin(inner$x, inner$y, win)))
+  expect_false(any(spatstat.geom::inside.owin(outer$x[1:4], outer$y[1:4], win)))
+})
+
+test_that("pcf_est.unions keeps points near the box edges of a large union", {
+  # These points have no pairs within rMax, so pcf.ppp also warns about an empty min.
+  # Only ppp's "points were rejected as lying outside the specified window" is what this
+  # test is about, so every warning is collected and that one looked for.
+  pats <- rep(list(edge_points(l = 15, d = 0.005)), 1000)
+  warned <- character(0)
+  withCallingHandlers(
+    pcf_est.unions(points_input = pats, bw = 0.15, l = 15, spacing = 5, rMax = 1,
+                   dr = 0.05, timescale = 1),
+    warning = function(w) {
+      warned <<- c(warned, conditionMessage(w))
+      invokeRestart("muffleWarning")
+    })
+  expect_false(any(grepl("rejected", warned)))
+})
+
+test_that("union_window keeps a single box rectangular and refuses touching boxes", {
+  expect_equal(union_window(nBoxes = 1, l = 15, spacing = 5)$type, "rectangle")
+  expect_error(union_window(nBoxes = 2, l = 15, spacing = 1), "greater than 1")
 })

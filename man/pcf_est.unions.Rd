@@ -18,9 +18,9 @@ pcf_est.unions(
 )
 }
 \arguments{
-\item{points_input}{List of point patterns used for estimation. Each element is a
-\code{data.frame} with columns \code{x} and \code{y} in observation window coordinates, that is in
-\verb{[0, l]}, or a bare number for a snapshot holding no points.}
+\item{points_input}{List of point patterns used for estimation, in the same forms as
+for \code{\link{K_est.unions}}. Snapshots holding no points add no points, but their
+copy of the window stays in the union, since they were observed all the same.}
 
 \item{bw}{Estimation bandwidth}
 

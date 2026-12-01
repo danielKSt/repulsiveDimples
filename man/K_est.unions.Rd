@@ -18,7 +18,10 @@ K_est.unions(
 \arguments{
 \item{points_input}{List of point patterns used for estimation. Each element is a
 \code{data.frame} with columns \code{x} and \code{y} in observation window coordinates, that is in
-\verb{[0, l]}, or a bare number for a snapshot holding no points.}
+\verb{[0, l]}, or the full output of \code{\link{rThomas_matern_thinned}} or
+\code{\link{rVarGamma_matern_thinned}} (its \code{thinned} element is used). A snapshot
+holding no points may be a data frame without rows or columns, as the simulators
+return for an empty pattern, \code{NULL}, or a bare number. See \code{\link{snapshot_points}}.}
 
 \item{l}{Side length of observation window}
 

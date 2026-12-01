@@ -41,7 +41,10 @@ intensity_est <- function(points_input, l, timescale){
 #'
 #' @param points_input List of point patterns used for estimation. Each element is a
 #' `data.frame` with columns `x` and `y` in observation window coordinates, that is in
-#' `[0, l]`, or a bare number for a snapshot holding no points.
+#' `[0, l]`, or the full output of \code{\link{rThomas_matern_thinned}} or
+#' \code{\link{rVarGamma_matern_thinned}} (its `thinned` element is used). A snapshot
+#' holding no points may be a data frame without rows or columns, as the simulators
+#' return for an empty pattern, `NULL`, or a bare number. See \code{\link{snapshot_points}}.
 #' @param l Side length of observation window
 #' @param spacing Unused. The snapshots used to be laid out `spacing*l` apart on an
 #' explicit union window; the estimate does not depend on the layout as long as the
@@ -66,13 +69,13 @@ K_est.unions <- function(points_input, l, spacing, rMax = 5, dr = 0.05, r_vec = 
   n_total <- 0
   pair_sum <- numeric(length(r_vec))
   for (t in snapshots) {
-    current <- points_input[[t]]
-    if(is.numeric(current)){
+    current <- snapshot_points(points_input[[t]])
+    if(is.null(current)){
       next
     }
     n_total <- n_total + nrow(current)
     pair_sum <- pair_sum + estimate_K_lambda_baseline(
-      pattern = list(thinned = current[, 1:2], xlim_thinned = c(0, l), ylim_thinned = c(0, l)),
+      pattern = list(thinned = current, xlim_thinned = c(0, l), ylim_thinned = c(0, l)),
       r_vec = r_vec)$trans
   }
   if(n_total < 2){
@@ -98,9 +101,9 @@ K_est.unions <- function(points_input, l, spacing, rMax = 5, dr = 0.05, r_vec = 
 #' Function for estimating the pair correlation function given a list of point patterns
 #' The point patterns are assumed to come from a time series of point patterns
 #'
-#' @param points_input List of point patterns used for estimation. Each element is a
-#' `data.frame` with columns `x` and `y` in observation window coordinates, that is in
-#' `[0, l]`, or a bare number for a snapshot holding no points.
+#' @param points_input List of point patterns used for estimation, in the same forms as
+#' for \code{\link{K_est.unions}}. Snapshots holding no points add no points, but their
+#' copy of the window stays in the union, since they were observed all the same.
 #' @param bw Estimation bandwidth
 #' @param l Side length of observation window
 #' @param spacing How far apart are observations window in order to be independent?
@@ -114,25 +117,19 @@ K_est.unions <- function(points_input, l, spacing, rMax = 5, dr = 0.05, r_vec = 
 pcf_est.unions <- function(points_input, bw = NULL, l, spacing, rMax, dr, timescale, divisor = "r", zerocor = NULL){
   snapshots <- seq(from = 1, to = length(points_input), by = ceiling(timescale))
 
-  complete_owin <- spatstat.geom::owin(c(0,l), c(0,l))
-  for (t_ind in seq_len(length(snapshots) - 1)) {
-    complete_owin <- spatstat.geom::union.owin(complete_owin,
-                                               spatstat.geom::owin(xrange = c(spacing*t_ind*l,(spacing*t_ind+1)*l), yrange = c(spacing*t_ind*l,(spacing*t_ind+1)*l)))
-  }
+  complete_owin <- union_window(nBoxes = length(snapshots), l = l, spacing = spacing)
 
-  first_found <- FALSE
-  t_first <- 0
-  while((!first_found) && (t_first < length(snapshots))){
-    t_first <- t_first + 1
-    first_found <- !is.numeric(points_input[[snapshots[t_first]]])
-  }
-
-  combined.points <- points_input[[snapshots[t_first]]][, 1:2]
-  for (t_ind in seq_len(length(snapshots) - t_first) + t_first) {
-    t <- snapshots[t_ind]
-    if(!is.numeric(points_input[[t]])){
-      combined.points <- rbind(combined.points, points_input[[t]][, 1:2] + spacing*(t_ind-1)*l)
+  # Snapshot number t_ind goes in box number t_ind of the union. An empty snapshot gives
+  # NULL here, which rbind drops.
+  combined.points <- do.call(rbind, lapply(seq_along(snapshots), function(t_ind){
+    current <- snapshot_points(points_input[[snapshots[t_ind]]])
+    if(is.null(current)){
+      return(NULL)
     }
+    current + spacing*(t_ind - 1)*l
+  }))
+  if(is.null(combined.points) || (nrow(combined.points) < 2)){
+    stop("pcf_est.unions needs at least two points in total.")
   }
   combined.points <- spatstat.geom::ppp(x = combined.points$x, y = combined.points$y, window = complete_owin)
 
@@ -140,6 +137,78 @@ pcf_est.unions <- function(points_input, bw = NULL, l, spacing, rMax, dr, timesc
     bw <- spatstat.explore::bw.pcf(combined.points, rmax = rMax)
   }
   return(spatstat.explore::pcf.ppp(combined.points, r = seq(from = 0, to = rMax, by = dr), bw = bw, divisor = divisor, zerocor = zerocor))
+}
+
+
+#' Union of disjoint copies of the observation window
+#'
+#' @description
+#' The window \code{\link{pcf_est.unions}} estimates on: `nBoxes` copies of
+#' \eqn{[0,l]^2}, copy number \eqn{t} (counting from 0) shifted by `spacing*t*l` along
+#' both axes.
+#'
+#' The copies are disjoint, so the window is written down directly as one polygon per
+#' copy. Building it up with `spatstat.geom::union.owin` instead goes through polyclip,
+#' which rounds every vertex to an integer grid. Once the copies spread far enough, their
+#' edges move by around 0.01, points that close to an edge are rejected as lying outside
+#' the window, and the area comes out short: by 0.73 of 225000 for 1000 copies of
+#' \eqn{[0,15]^2} with `spacing = 5`. It was also slow, 9.5 seconds for those 1000 copies.
+#'
+#' A single copy is returned as a rectangle, on which spatstat computes the edge
+#' corrections exactly.
+#'
+#' @param nBoxes Number of copies of the window.
+#' @param l Side length of the observation window.
+#' @param spacing Shift between consecutive copies along each axis, in units of `l`.
+#' Must be greater than 1, so that the copies do not touch.
+#'
+#' @return An `owin`, polygonal unless `nBoxes` is 1.
+union_window <- function(nBoxes, l, spacing){
+  if(nBoxes == 1){
+    return(spatstat.geom::owin(c(0, l), c(0, l)))
+  }
+  if(spacing <= 1){
+    stop("spacing must be greater than 1, or the copies of the window touch or overlap.")
+  }
+  boxes <- lapply(seq_len(nBoxes) - 1, function(t_ind){
+    a <- spacing*t_ind*l
+    # Anticlockwise, as spatstat requires of an outer boundary.
+    list(x = c(a, a + l, a + l, a), y = c(a, a, a + l, a + l))
+  })
+  return(spatstat.geom::owin(poly = boxes))
+}
+
+
+#' The points of one snapshot, or NULL if it holds none
+#'
+#' @description
+#' Brings a snapshot into the one form the union estimators work with. Empty snapshots
+#' turn up in several forms, all of which give `NULL`:
+#' \itemize{
+#'   \item a data frame without columns, which \code{\link{rThomas_matern_thinned}} and
+#'   \code{\link{rVarGamma_matern_thinned}} return for an empty pattern,
+#'   \item a data frame with columns `x` and `y` but no rows,
+#'   \item `NULL`, as the empty snapshots of \code{\link{turbulence}} are stored,
+#'   \item a bare number, the sentinel the estimators have always skipped. Note that
+#'   `numeric(0)` is one, which is what a `NULL` snapshot becomes when it is rescaled.
+#' }
+#'
+#' @param current One element of `points_input`: a data frame with columns `x` and `y`,
+#' the full output of a simulator with `saveparents = TRUE` (its `thinned` element is
+#' used), or any of the empty forms above.
+#'
+#' @return A data frame with columns `x` and `y` and at least one row, or `NULL`.
+snapshot_points <- function(current){
+  if(is.null(current) || is.numeric(current)){
+    return(NULL)
+  }
+  if(!is.data.frame(current) && !is.null(current$thinned)){
+    current <- current$thinned
+  }
+  if(length(current$x) == 0){
+    return(NULL)
+  }
+  return(data.frame(x = current$x, y = current$y))
 }
 
 
