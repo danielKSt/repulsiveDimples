@@ -1,8 +1,8 @@
 ---
-title: "dimples_example"
+title: "Fitting Matérn thinned cluster processes to turbulence dimples"
 output: rmarkdown::html_vignette
 vignette: >
-  %\VignetteIndexEntry{dimples_example}
+  %\VignetteIndexEntry{Fitting Matérn thinned cluster processes to turbulence dimples}
   %\VignetteEngine{knitr::rmarkdown}
   %\VignetteEncoding{UTF-8}
 ---
@@ -14,9 +14,16 @@ knitr::opts_chunk$set(
 )
 ```
 
+In the setup chunk we define which snapshots we want to use, and rescale the data. The data has been stored on the unit square, so we rescale it to the observation window. Previous investigations have shown that snapshots spaced by $2T_\infty$ (two integral time scales) are approximately independent, which is why we define the snapshots to be spaced as they are.
+
 ```{r setup}
 library(repulsiveDimples)
 library(spatstat)
+library(ggplot2)
+
+# Reproducible for a fixed number of cores, getOption("mc.cores", 2)
+RNGkind("L'Ecuyer-CMRG")
+set.seed(123456)
 
 # We load data
 data(turbulence)
@@ -31,60 +38,196 @@ for(i in 1:length(dimples)){
 }
 ```
 
-We estimate summary statistics of the data, $\hat{\rho}$, $\hat{K}(r)$, and the minimum distance $h$.
+We estimate summary statistics of the data, $\hat{\rho}$, $\hat{K}(r)$, and the minimum distance $h$. We also estimate the pair correlation function (pcf) $\hat{g}(r)$ in order to compare with the resulting model pcf for model diagnostics.
+
+Note: In order to adjust r_1, adjust the rMax parameter.
 
 ```{r hat_estimation}
+minDist <- find_min_dist(points_input = dimples, l = sidelength, timescale = 1)
 rho_hat <- intensity_est(points_input = dimples, l = sidelength, timescale = 1)
 K_hat <- K_est.unions(points_input = dimples, l = sidelength,
                       timescale = 1,
                       spacing = 5,
-                      rMax = 4,
+                      rMax = 4, # This is equal to r_1 from the paper
                       dr = 0.05)
-
-min_dist <- find_min_dist(points_input = dimples, l = sidelength, timescale = 1)
+pcf_hat <- pcf_est.unions(points_input = dimples, l = sidelength, timescale = 1,
+               spacing = 5,
+               rMax = 3,
+               dr = 0.01,
+               bw = 0.03)
+pcf_hat$iso[1] <- 0
+pcf_hat$trans[1] <- 0
 ```
 
-We find an initial parameter guess through ...
+```{r functions_to_estimate_pcf}
+pcf_thomas_thinned <- function(params, repRange, nSims, sidelength, bw = NULL){
+  thomasSims <- lapply(rep(params[1], nSims), rThomas_matern_thinned,
+                       scale = params[2], mu = params[3], repulsionRange = repRange,
+                       xlims = c(0,sidelength), ylims = c(0,sidelength),
+                       saveparents = FALSE, thinningType = 3)
+  pcfRes <- pcf_est.unions(points_input = thomasSims, l = sidelength, timescale = 1, 
+                           spacing = 5, rMax = 3, dr = 0.01, bw = bw)
+  pcfRes$iso[1] <- 0
+  pcfRes$trans[1] <- 0
+  return(pcfRes)
+}
+
+pcf_var_gamma_thinned <- function(params, repRange, nSims, sidelength, bw = NULL){
+  sims <- lapply(rep(params[1], nSims), rVarGamma_matern_thinned,
+                 scale = params[2], mu = params[3], nu = params[4],
+                 repulsionRange = repRange, thinningType = 3,
+                 xlims = c(0,sidelength), ylims = c(0,sidelength))
+  pcfRes <- pcf_est.unions(points_input = sims, l = sidelength, timescale = 1,
+                           spacing = 5, rMax = 3, dr = 0.01, bw = bw)
+  pcfRes$iso[1] <- 0
+  pcfRes$trans[1] <- 0
+  return(pcfRes)
+}
+```
+
+We find an initial guess for $\kappa$ and $\sigma$ by fitting the unthinned model to $\hat{K}$ on $[2h, l/3]$, where $l$ is the side length of the observation window. For $\mu$ we use that Matérn type II thinning of a homogeneous Poisson process with intensity $\lambda$ gives the thinned intensity
+$$
+\rho = \frac{1-e^{-\lambda\pi h^2}}{\pi h^2},
+$$
+where $h$ is the repulsion range. We solve this for $\lambda$ with $\rho = \hat{\rho}$ and set $\mu = \lambda/\kappa$, as for an unthinned model. As $h\rightarrow 0$, $\rho\rightarrow \lambda$, so when there is no thinning this gives the starting values of the unthinned fit. Since we fit type III thinning of a cluster process rather than type II thinning of a Poisson process, this is only an approximation, but it only needs to give a reasonable starting point.
 
 ```{r initial_params}
-start_fitted <- thomas.estK(X = K_hat, rmin = 2*min_dist, rmax = sidelength/3)$clustpar
-lambda <- -log(1 - pi*rho_hat*min_dist^2)/(pi*min_dist^2)
-start_params <- log(c(start_fitted[1], start_fitted[2], lambda/start_fitted[1]))
-names(start_params) <- c("kappa", "sigma", "mu")
+lambda <- -log(1 - pi*rho_hat*minDist^2)/(pi*minDist^2)
+
+start_fitted <- thomas.estK(X = K_hat, rmin = 2*minDist, rmax = sidelength/3)$clustpar
+startThomas <- log(c(start_fitted[1], start_fitted[2], lambda/start_fitted[1]))
+names(startThomas) <- c("kappa", "sigma", "mu")
+
+nu <- -0.3
+start_fitted <- vargamma.estK(X = K_hat, rmin = 2*minDist, rmax = sidelength/3, nu = nu)$clustpar
+startVGamma <- c(log(c(start_fitted[["kappa"]], start_fitted[["scale"]], lambda/start_fitted[["kappa"]])), nu)
+names(startVGamma) <- c("kappa", "scale", "mu", "nu")
+
 rm(start_fitted)
 ```
 
+
+We fit the Thomas process to our data by minimising the contrast
+$$
+f(\theta) = w\,\bigl(\rho_\theta - \hat{\rho}\bigr)^2 + \left(\int_{r_0}^{r_1} \bigl|K_\theta(r)^q - \hat{K}(r)^q\bigr|^2\,\mathrm{d}r\right)^{1/2},
+$$
+where $\rho_\theta$ and $K_\theta$ are the intensity and $K$-function of the thinned process at the parameters $\theta = (\log\kappa, \log\sigma, \log\mu)$, estimated from simulated patterns by importance sampling.
+Both processes are thinned with Matérn type III thinning, with the repulsion range fixed at the estimated minimum distance $h$.
+The tuning parameters are as follows:
+
+| Parameter | Value | Description |
+|:----------|:------|:------------|
+| **Contrast function** | | |
+| $r_0$, `r0` | 0 | Smallest radius in the $K$-function term (the default). |
+| $r_1$, `rMax` in `K_est.unions` | 4 | Largest radius in the $K$-function term, where the $\hat{K}$ grid ends. |
+| `dr` in `K_est.unions` | 0.05 | Spacing of the $r$ grid the integral is summed over. |
+| $q$, `wq[2]` | 1/4 | Power the $K$-functions are raised to. |
+| $w$, `wq[1]` | 1000 | Weight on the intensity term. |
+| **Simulation and importance sampling** | | |
+| `nSims` | 500 | Patterns simulated at each iterate. |
+| `xlims`, `ylims` | $[0, 5]^2$ | Window the patterns are simulated in. |
+| `normalized` | `TRUE` | Use self-normalised importance sampling weights. |
+| $\eta_{\text{trust}}$, `eta_trust` | 0.6 | Smallest effective sample size, as a fraction of `nSims`, that a proposed iterate may have. |
+| $\eta_{\text{converged}}$, `eta_converged` | 0.999 | Stop once the proposed iterate keeps at least this fraction of the effective sample size. |
+| `validate.converged` | `FALSE` | Accept that final iterate without simulating there. |
+| **Trust region** | | |
+| `deltaInit` | 0.2 | Initial trust region radius, a Euclidean distance in the log parameters. |
+| `deltaMax` | 1 | Largest trust region radius. |
+| `deltaMin` | $10^{-4}$ | Stop once the trust region radius falls below this. |
+| `eta` | 0.05 | Accept a step if the reduction in $f$, measured on a fresh simulation, is at least this fraction of the predicted reduction. |
+| `method.main` | `"quadratic"` | Minimise a quadratic model of the contrast in each trust region step. |
+| `tol` | $10^{-6}$ | Stop once a step moves the parameters by less than this. |
+| `max.iter` | 30 | Most iterations of the main fit. |
+| **Pre-fitting** | | |
+| `maxPrefitLoops` | 4 | Most cycles of fitting $(\kappa, \sigma)$ to $\hat{K}$ alone, then $\mu$ to $f$. |
+| `tolPrefitLoops` | $10^{-3}$ | Stop pre-fitting once a cycle moves the parameters by less than this. |
+| `max.iter.prefit` | 10 | Most iterations within each block of a cycle. |
+| `method.prefit` | `"quadratic"` | As `method.main`, for the pre-fitting blocks. |
+
+Note that we have used a smaller simulation window than the observation window. This is mainly to increase speed, but also because the trust regions become smaller when the window gets too big. The importance sampling weights are likelihood ratios over the whole simulation window, and the variance of their logarithm grows with the window's area, so in a larger window the effective sample size falls off faster when changing $\theta$.
 ```{r parameter_fitting_thomas}
-param_res <- min_contrast_trust_region_thomas(params = start_params,
+resThomas <- min_contrast_trust_region_thomas(params = startThomas,
                                               parFreeIndex = c(1, 2, 3),
-                                              repRange = min_dist,
+                                              repRange = minDist,
                                               thinningType = 3,
                                               rho_hat = rho_hat,
                                               K_hat = K_hat,
                                               xlims = c(0, 5),
                                               ylims = c(0, 5),
                                               nSims = 500,
-                                              deltaInit = 0.2, 
-                                              eta = 0.05, 
-                                              deltaMax = 1.0, 
+                                              deltaInit = 0.2,
+                                              eta = 0.05,
+                                              deltaMax = 1.0,
                                               deltaMin = 0.0001,
-                                              wq = c(1000, 1/4), 
-                                              normalized = TRUE, 
-                                              eta_trust = 0.6, 
+                                              wq = c(1000, 1/4),
+                                              normalized = TRUE,
+                                              eta_trust = 0.6,
                                               eta_converged = 0.999,
-                                              validate.converged = FALSE, 
-                                              method.main = "quadratic", 
-                                              method.prefit = "quadratic", 
+                                              validate.converged = FALSE,
+                                              method.main = "quadratic",
+                                              method.prefit = "quadratic",
                                               tolPrefitLoops = 10^-3,
-                                              maxPrefitLoops = 4, 
+                                              maxPrefitLoops = 4,
                                               max.iter.prefit = 10,
-                                              tol = 10^-6, 
+                                              tol = 10^-6,
                                               max.iter = 30)
+
+resThomas <- exp(resThomas$params[nrow(resThomas$params),])
+
+pcfThomas <- pcf_thomas_thinned(params = resThomas, repRange = minDist, nSims = 1000,
+                 sidelength = 15, bw = 0.03)
+```
+
+We fit the Variance gamma process with the same tuning parameters, estimating $(\log\kappa, \log\sigma, \log\mu)$ with the shape parameter held fixed at $\nu = `r nu`$. We note that this value for $\nu$ was found through trial and error, aiming to find a value that made the resulting model pcf quite close to $\hat{g}(r)$.
+
+```{r parameter_fitting_varGamma}
+resVGamma <- min_contrast_trust_region_varGamma(params = startVGamma,
+                                                parFreeIndex = c(1, 2, 3),
+                                                repRange = minDist,
+                                                thinningType = 3,
+                                                rho_hat = rho_hat,
+                                                K_hat = K_hat,
+                                                xlims = c(0, 5),
+                                                ylims = c(0, 5),
+                                                nSims = 500,
+                                                deltaInit = 0.2,
+                                                eta = 0.05,
+                                                deltaMax = 1.0,
+                                                deltaMin = 0.0001,
+                                                wq = c(1000, 1/4),
+                                                normalized = TRUE,
+                                                eta_trust = 0.6,
+                                                eta_converged = 0.999,
+                                                validate.converged = FALSE,
+                                                method.main = "quadratic",
+                                                method.prefit = "quadratic",
+                                                tolPrefitLoops = 10^-3,
+                                                maxPrefitLoops = 4,
+                                                max.iter.prefit = 10,
+                                                tol = 10^-6,
+                                                max.iter = 30)
+
+resVGamma <- c(exp(resVGamma$params[nrow(resVGamma$params),]), nu)
+
+pcfVarGamma <- pcf_var_gamma_thinned(params = resVGamma, repRange = minDist, nSims = 1000,
+                 sidelength = 15, bw = 0.03)
 ```
 
 
-```{r look_at_estimates_thomas}
-exp(param_res$params)
+Finally we inspect the results by comparing the empirical pcf of the data with the pcf for the models we obtained. We note that the Variance gamma model appears to fit much better than the Thomas model when looking at just the pcf, although $\nu$ was chosen with this comparison in mind.
+
+```{r pcf_inspection}
+n <- c(nrow(pcf_hat), nrow(pcfThomas), nrow(pcfVarGamma))
+pcfCombined <- data.frame(r = c(pcf_hat$r, pcfThomas$r, pcfVarGamma$r),
+                          iso = c(pcf_hat$iso, pcfThomas$iso, pcfVarGamma$iso),
+                          color = c(rep("data", n[1]), rep("Thomas", n[2]), rep("VarGamma", n[3])))
+rm(n)
+
+combPlot <- ggplot(pcfCombined, mapping = aes(x = r, y = iso, colour = color)) +
+  geom_line() +
+  labs(y = "g(r)", colour = NULL)
+combPlot
 ```
+
 
 
