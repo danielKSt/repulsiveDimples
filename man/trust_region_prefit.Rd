@@ -13,6 +13,7 @@ trust_region_prefit(
   max.iter.prefit,
   tolPrefitLoops,
   maxPrefitLoops,
+  kernelType = "thomas",
   printProgress = FALSE,
   ...
 )
@@ -41,11 +42,15 @@ cycles. See \code{\link{min_contrast_trust_region_thomas}}.}
 
 \item{maxPrefitLoops}{Most cycles to run.}
 
+\item{kernelType}{Which cluster process is being fitted, \code{"thomas"} or \code{"varGamma"}.
+Passed on to \code{\link{trust_region_loop}}, and decides the optimizer's scale that
+\code{prefitMoves} is measured on, see \code{\link{to_optimizer_scale}}.}
+
 \item{printProgress}{Set to TRUE to get updates on progress while running.}
 
 \item{...}{Passed on to \code{\link{trust_region_loop}} for every block: everything it
-takes except \code{params}, \code{parFreeIndex}, \code{wq}, \code{max.iter}, \code{printProgress} and \code{label},
-which this function sets itself.}
+takes except \code{params}, \code{parFreeIndex}, \code{wq}, \code{max.iter}, \code{kernelType}, \code{printProgress}
+and \code{label}, which this function sets itself.}
 }
 \value{
 A list with \code{params} (the full parameter vector after the last cycle),

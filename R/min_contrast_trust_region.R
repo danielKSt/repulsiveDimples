@@ -17,15 +17,22 @@
 #' iterate unchanged and is itself the trust region minimiser, or once the trust radius
 #' has shrunk below `deltaMin`.
 #'
+#' The steps are taken on the optimizer's scale, see \code{\link{to_optimizer_scale}}.
+#' That is the log-scale parameter vector itself, except for a free Variance gamma shape
+#' `nu`, which is replaced by `log(nu + 1/2)` so that no step can take it to -1/2 or
+#' below. The trust radii are distances on that scale. The parameters going in and coming
+#' out are on the model scale.
+#'
 #' @param params Full log-scale parameter vector to start from, in the order the kernel
 #' uses: `(log kappa, log sigma, log mu)` for `kernelType = "thomas"` and
 #' `(log kappa, log scale, log mu, nu)` for `kernelType = "varGamma"`, where the shape `nu`
 #' is on its natural scale since it can be negative. Entries outside `parFreeIndex` are
-#' held fixed throughout.
+#' held fixed throughout. A free `nu` is mapped to the optimizer's scale and back before
+#' the first simulation, which can move it in the last bit.
 #' @param parFreeIndex Indices of `params` to estimate.
 #' @param kernelType Which cluster process to fit, which decides how the ensembles are
 #' simulated and how the importance sampling weights are computed. `"thomas"` or
-#' `"varGamma"`, see \code{\link{simulation_step}}.
+#' `"varGamma"`, see \code{\link{simulation_step}}. It also decides the optimizer's scale.
 #' @param repRange Repulsion range.
 #' @param thinningType Type of Matern thinning, 1, 2 or 3, see \code{\link{matern.thinning}}.
 #' @param rho_hat Estimated intensity for data.
@@ -178,6 +185,8 @@
 #' fixed entries untouched), `x_seq` (matrix of free-coordinate iterates, one row per
 #' step), `f_vals` (contrast value at each iterate) and `update_evals` (the
 #' \code{\link{trust_step}} and \code{\link{evaluate_improvement}} output for each step).
+#' `params` and `x_seq` are on the model scale. `update_evals` is on the optimizer's scale,
+#' as are the iterates, boxes and bounds inside it.
 #'
 #' @export
 trust_region_loop <- function(params, parFreeIndex, kernelType = "thomas", repRange, thinningType = 2,
@@ -192,10 +201,22 @@ trust_region_loop <- function(params, parFreeIndex, kernelType = "thomas", repRa
                               label = "trust region"){
   method <- match.arg(method)
   K_hat <- restrict_K_hat(K_hat, r0)
+  # The iterates, and everything trust_step and evaluate_improvement work with, are on the
+  # optimizer's scale, see to_optimizer_scale. `params` stays on the model scale, which
+  # the simulation and the weights read, and its free entries are only ever set from an
+  # iterate through from_opt.
+  to_opt <- function(x) to_optimizer_scale(x, parFreeIndex, kernelType)
+  from_opt <- function(x) from_optimizer_scale(x, parFreeIndex, kernelType)
+  xSim <- to_opt(params[parFreeIndex])
+  # log(nu + 1/2) need not invert to the last bit, and the weights and the kernel cache
+  # compare parameters with ==, so the ensemble has to be simulated at exactly what an
+  # evaluation at xSim maps back to.
+  params[parFreeIndex] <- from_opt(xSim)
+
   # Initialize output: ----
   nSteps <- 1
   x_sequence <- matrix(data = NA, nrow = max.iter, ncol = length(parFreeIndex))
-  x_sequence[1, ] <- params[parFreeIndex]
+  x_sequence[1, ] <- xSim
   f_vals <- rep(0, max.iter)
   update_evaluations <- vector(mode = "list", length = max.iter)
 
@@ -204,14 +225,13 @@ trust_region_loop <- function(params, parFreeIndex, kernelType = "thomas", repRa
                                 xlims = xlims, ylims = ylims, K_hat = K_hat,
                                 printProgress = printProgress)
   daughter_kernel_cache <- simStepRes$daughter_kernel_cache
-  xSim <- params[parFreeIndex]
 
   # `params`, `simStepRes` and `daughter_kernel_cache` are resolved in this frame when
   # the closure runs, not when it is created, so it keeps following them as the loop
   # below reassigns them. It therefore only needs to be defined once.
   trust_function <- function(x_new){
     params_new <- params
-    params_new[parFreeIndex] <- x_new
+    params_new[parFreeIndex] <- from_opt(x_new)
     res <- contrast_is(simStepRes = simStepRes, params_0 = params,
                        params_new = params_new, rho_hat = rho_hat, K_hat = K_hat,
                        wq = wq, normalized = normalized, parallel_IS_weights = TRUE,
@@ -263,13 +283,13 @@ trust_region_loop <- function(params, parFreeIndex, kernelType = "thomas", repRa
       # earlier entries come from a fresh simulation at each accepted iterate.
       nSteps <- nSteps + 1
       x_sequence[nSteps, ] <- res$x_star
-      params[parFreeIndex] <- res$x_star
+      params[parFreeIndex] <- from_opt(res$x_star)
       f_vals[nSteps] <- res$f_pred
       converged <- TRUE
       break
     }
     params_star <- params
-    params_star[parFreeIndex] <- res$x_star
+    params_star[parFreeIndex] <- from_opt(res$x_star)
 
     simStepRes_star <- simulation_step(nSims = nSims, params = params_star, kernelType = kernelType,
                                        repRange = repRange, thinningType = thinningType,
@@ -288,7 +308,7 @@ trust_region_loop <- function(params, parFreeIndex, kernelType = "thomas", repRa
     converged_in_trust_step <- (sum(abs(res$x_star - xSim)) < tol)
 
     x_sequence[nSteps + 1, ] <- update_eval$x
-    params[parFreeIndex] <- update_eval$x
+    params[parFreeIndex] <- from_opt(update_eval$x)
     delta <- update_eval$newDelta
     f_vals[nSteps + 1] <- update_eval$f_val
     if(update_eval$updated){
@@ -311,7 +331,7 @@ trust_region_loop <- function(params, parFreeIndex, kernelType = "thomas", repRa
   }
 
   return(list(params = params,
-              x_seq = x_sequence[1:nSteps, , drop = FALSE],
+              x_seq = from_opt(x_sequence[1:nSteps, , drop = FALSE]),
               f_vals = f_vals[1:nSteps],
               update_evals = update_evaluations[seq_len(nSteps - 1)]))
 }
@@ -348,10 +368,13 @@ trust_region_loop <- function(params, parFreeIndex, kernelType = "thomas", repRa
 #' Euclidean distance on the scale the optimizer works on. 0 always runs `maxPrefitLoops`
 #' cycles. See \code{\link{min_contrast_trust_region_thomas}}.
 #' @param maxPrefitLoops Most cycles to run.
+#' @param kernelType Which cluster process is being fitted, `"thomas"` or `"varGamma"`.
+#' Passed on to \code{\link{trust_region_loop}}, and decides the optimizer's scale that
+#' `prefitMoves` is measured on, see \code{\link{to_optimizer_scale}}.
 #' @param printProgress Set to TRUE to get updates on progress while running.
 #' @param ... Passed on to \code{\link{trust_region_loop}} for every block: everything it
-#' takes except `params`, `parFreeIndex`, `wq`, `max.iter`, `printProgress` and `label`,
-#' which this function sets itself.
+#' takes except `params`, `parFreeIndex`, `wq`, `max.iter`, `kernelType`, `printProgress`
+#' and `label`, which this function sets itself.
 #'
 #' @return A list with `params` (the full parameter vector after the last cycle),
 #' `prefitResults` (one list per cycle, holding the \code{\link{trust_region_loop}} output
@@ -359,7 +382,7 @@ trust_region_loop <- function(params, parFreeIndex, kernelType = "thomas", repRa
 #' moved the parameters). Both are trimmed to the cycles that actually ran.
 trust_region_prefit <- function(params, parFreeIndex, KIndex, muIndex = 3, wq,
                                 max.iter.prefit, tolPrefitLoops, maxPrefitLoops,
-                                printProgress = FALSE, ...){
+                                kernelType = "thomas", printProgress = FALSE, ...){
   prefitBlocks <- list(K  = list(index = intersect(parFreeIndex, KIndex), wq = c(0, wq[2])),
                        mu = list(index = intersect(parFreeIndex, muIndex), wq = wq))
   prefitResults <- vector(mode = "list", length = maxPrefitLoops)
@@ -382,7 +405,7 @@ trust_region_prefit <- function(params, parFreeIndex, KIndex, muIndex = 3, wq,
       }
       blockRes <- trust_region_loop(params = params, parFreeIndex = block$index,
                                     wq = block$wq, max.iter = max.iter.prefit,
-                                    printProgress = printProgress,
+                                    kernelType = kernelType, printProgress = printProgress,
                                     label = paste0("prefit (", blockName, ")"), ...)
       params <- blockRes$params
       loopResults[[blockName]] <- blockRes
@@ -395,8 +418,10 @@ trust_region_prefit <- function(params, parFreeIndex, KIndex, muIndex = 3, wq,
     # them but still shifts log mu has not settled. Once that movement drops below the
     # tolerance the blocks have stopped making progress, and what is left is the joint
     # adjustment the main fit does anyway, so there is nothing to gain from another
-    # cycle of them.
-    prefitMoves[prefitLoop] <- sqrt(sum((params[parFreeIndex] - paramsBeforeLoop[parFreeIndex])^2))
+    # cycle of them. Measured on the optimizer's scale, the one the trust radii are on.
+    prefitMoves[prefitLoop] <- sqrt(sum(
+      (to_optimizer_scale(params[parFreeIndex], parFreeIndex, kernelType) -
+         to_optimizer_scale(paramsBeforeLoop[parFreeIndex], parFreeIndex, kernelType))^2))
     if(prefitMoves[prefitLoop] < tolPrefitLoops){
       if(printProgress){
         print(paste0("Prefit cycle ", prefitLoop, " moved the parameters by ",
@@ -412,6 +437,61 @@ trust_region_prefit <- function(params, parFreeIndex, KIndex, muIndex = 3, wq,
   return(list(params = params,
               prefitResults = prefitResults[seq_len(prefitLoopsRun)],
               prefitMoves = prefitMoves[seq_len(prefitLoopsRun)]))
+}
+
+#' Map parameters to and from the scale the trust region steps on
+#' @description
+#' The trust region steps in coordinates in which every parameter is unbounded, so that no
+#' step can leave the parameter space. The log-scale parameters already are, and for
+#' `kernelType = "thomas"` the two scales coincide. The Variance gamma shape `nu` is not:
+#' \code{\link[spatstat.random]{rVarGamma}} cannot simulate at `nu <= -1/2`. The optimizer
+#' works with `log(nu + 1/2)` in its place, which is `log(nu.pcf/2)`, with
+#' `nu.pcf = 2*nu + 1` the shape of the pair correlation function in spatstat's terms.
+#' The trust region then restricts every parameter multiplicatively, `nu + 1/2` as it does
+#' `kappa`, `scale` and `mu`.
+#'
+#' @param x Parameters on the model scale (`to_optimizer_scale`) or on the optimizer's
+#' (`from_optimizer_scale`), either a vector holding positions `index` of the full parameter
+#' vector, or a matrix with one such vector per row.
+#' @param index Positions in the full parameter vector that the entries of `x` hold, in
+#' order, such as `parFreeIndex`. For `kernelType = "varGamma"`, position 4 is `nu`.
+#' @param kernelType Which cluster process the parameters belong to, `"thomas"` or
+#' `"varGamma"`.
+#'
+#' @return `x` on the other scale, in the same shape.
+to_optimizer_scale <- function(x, index, kernelType = "thomas"){
+  at <- optimizer_scale_nu_position(index, kernelType)
+  if(!any(at)){
+    return(x)
+  }
+  nu <- if(is.matrix(x)) x[, at] else x[at]
+  if(!all(nu > -1/2)){
+    stop("nu must be greater than -1/2, the smallest shape rVarGamma can simulate.")
+  }
+  if(is.matrix(x)) x[, at] <- log(nu + 1/2) else x[at] <- log(nu + 1/2)
+  return(x)
+}
+
+#' @rdname to_optimizer_scale
+from_optimizer_scale <- function(x, index, kernelType = "thomas"){
+  at <- optimizer_scale_nu_position(index, kernelType)
+  if(!any(at)){
+    return(x)
+  }
+  if(is.matrix(x)) x[, at] <- exp(x[, at]) - 1/2 else x[at] <- exp(x[at]) - 1/2
+  return(x)
+}
+
+#' Which entries of a parameter subset are the Variance gamma shape
+#' @description
+#' The entries \code{\link{to_optimizer_scale}} transforms: those of `index` that are
+#' position 4, `nu`, of a Variance gamma parameter vector. None for any other kernel.
+#'
+#' @inheritParams to_optimizer_scale
+#'
+#' @return A logical vector along `index`.
+optimizer_scale_nu_position <- function(index, kernelType){
+  return(rep(identical(kernelType, "varGamma"), length(index)) & (index == 4))
 }
 
 #' Simulation step in trust region optimization

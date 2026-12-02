@@ -44,13 +44,14 @@ trust_region_loop(
 uses: \verb{(log kappa, log sigma, log mu)} for \code{kernelType = "thomas"} and
 \verb{(log kappa, log scale, log mu, nu)} for \code{kernelType = "varGamma"}, where the shape \code{nu}
 is on its natural scale since it can be negative. Entries outside \code{parFreeIndex} are
-held fixed throughout.}
+held fixed throughout. A free \code{nu} is mapped to the optimizer's scale and back before
+the first simulation, which can move it in the last bit.}
 
 \item{parFreeIndex}{Indices of \code{params} to estimate.}
 
 \item{kernelType}{Which cluster process to fit, which decides how the ensembles are
 simulated and how the importance sampling weights are computed. \code{"thomas"} or
-\code{"varGamma"}, see \code{\link{simulation_step}}.}
+\code{"varGamma"}, see \code{\link{simulation_step}}. It also decides the optimizer's scale.}
 
 \item{repRange}{Repulsion range.}
 
@@ -233,6 +234,8 @@ A list with \code{params} (the full parameter vector at the final iterate, with 
 fixed entries untouched), \code{x_seq} (matrix of free-coordinate iterates, one row per
 step), \code{f_vals} (contrast value at each iterate) and \code{update_evals} (the
 \code{\link{trust_step}} and \code{\link{evaluate_improvement}} output for each step).
+\code{params} and \code{x_seq} are on the model scale. \code{update_evals} is on the optimizer's scale,
+as are the iterates, boxes and bounds inside it.
 }
 \description{
 Runs the trust region iteration to convergence over the coordinates named by
@@ -251,4 +254,10 @@ estimate there, and accepts or rejects the step with
 \code{\link{evaluate_improvement}}. Iteration stops once a step both leaves the
 iterate unchanged and is itself the trust region minimiser, or once the trust radius
 has shrunk below \code{deltaMin}.
+
+The steps are taken on the optimizer's scale, see \code{\link{to_optimizer_scale}}.
+That is the log-scale parameter vector itself, except for a free Variance gamma shape
+\code{nu}, which is replaced by \code{log(nu + 1/2)} so that no step can take it to -1/2 or
+below. The trust radii are distances on that scale. The parameters going in and coming
+out are on the model scale.
 }

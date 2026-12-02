@@ -108,6 +108,69 @@ test_that("the varGamma pre-fitting fits a free nu in the K-function block", {
   expect_equal(K_block$params[3], f$params[3])
   expect_equal(mu_block$params[c(1, 2, 4)], K_block$params[c(1, 2, 4)])
   expect_equal(ncol(res$params), 4L)
+  # The cycle's move is measured on the scale the trust radii are on, log(nu + 1/2).
+  expect_equal(res$prefitMoves[1],
+               sqrt(sum((to_optimizer_scale(mu_block$params, 1:4, "varGamma") -
+                           to_optimizer_scale(f$params, 1:4, "varGamma"))^2)))
+})
+
+test_that("the optimizer's scale replaces a free nu by log(nu + 1/2) and nothing else", {
+  x <- c(log(3), log(0.08), 5/2)
+  idx <- c(1, 2, 4)
+  y <- to_optimizer_scale(x, idx, "varGamma")
+  expect_equal(y, c(log(3), log(0.08), log(3)))
+  expect_equal(from_optimizer_scale(y, idx, "varGamma"), x)
+  # Without nu among the coordinates, and for the Thomas process, the scales coincide.
+  expect_identical(to_optimizer_scale(x[1:2], 1:2, "varGamma"), x[1:2])
+  expect_identical(to_optimizer_scale(x, 1:3, "thomas"), x)
+  expect_identical(from_optimizer_scale(x, 1:3, "thomas"), x)
+  # A matrix is converted row by row, as x_seq is.
+  m <- rbind(x, x + c(0, 0, 1))
+  expect_equal(to_optimizer_scale(m, idx, "varGamma")[, 3], log(m[, 3] + 1/2))
+  expect_equal(from_optimizer_scale(to_optimizer_scale(m, idx, "varGamma"), idx, "varGamma"), m)
+  # Wherever the optimizer goes, nu comes back above -1/2.
+  expect_true(all(from_optimizer_scale(c(-20, 0, 20), c(4, 4, 4), "varGamma") > -1/2))
+  expect_error(to_optimizer_scale(-1/2, 4, "varGamma"), "-1/2")
+})
+
+test_that("a free nu near -1/2 stays above it however large the trust radius", {
+  # On nu's natural scale, a radius of 1 from nu = -0.3 reached nu = -1.3 in the first box
+  # bisection, where the weights cannot be computed, and anything the step proposed below
+  # -1/2 could not be simulated. On the optimizer's scale neither can happen.
+  f <- vg_fixture()
+  params <- c(f$params[1:3], -0.3)
+  old <- options(mc.cores = 1)
+  on.exit(options(old), add = TRUE)
+  set.seed(5)
+  # eta_converged = 1 never fires, so every step goes through evaluate_improvement.
+  res <- trust_region_loop(params = params, parFreeIndex = 1:4, kernelType = "varGamma",
+                           repRange = f$repRange, rho_hat = f$rho_hat, K_hat = f$K_hat,
+                           xlims = f$xlims, ylims = f$ylims, nSims = f$nSims,
+                           deltaInit = 1, eta = 0.05, deltaMax = 2, wq = c(1, 1/4),
+                           eta_trust = 0.5, eta_converged = 1, max.iter = 3,
+                           bisection_iterations = 4)
+  expect_true(all(res$x_seq[, 4] > -1/2))
+  expect_equal(res$x_seq[1, ], params)
+  expect_identical(res$params, res$x_seq[nrow(res$x_seq), ])
+  # update_evals stays on the optimizer's scale, where nu is log(nu + 1/2).
+  expect_length(res$update_evals, nrow(res$x_seq) - 1L)
+  for (k in seq_along(res$update_evals)) {
+    expect_equal(exp(res$update_evals[[k]]$update_eval$x[4]) - 1/2, res$x_seq[k + 1, 4])
+  }
+})
+
+test_that("min_contrast_trust_region_varGamma refuses nu at or below -1/2, free or fixed", {
+  f <- vg_fixture()
+  for (free in list(c(1, 2, 3), 1:4)) {
+    expect_error(min_contrast_trust_region_varGamma(params = c(f$params[1:3], -1/2),
+                                                    parFreeIndex = free,
+                                                    repRange = f$repRange,
+                                                    rho_hat = f$rho_hat, K_hat = f$K_hat,
+                                                    xlims = f$xlims, ylims = f$ylims,
+                                                    nSims = f$nSims, deltaInit = 0.2,
+                                                    eta = 0.05, deltaMax = 1),
+                 "-1/2")
+  }
 })
 
 test_that("the varGamma pre-fitting hands the main fit where it ended", {

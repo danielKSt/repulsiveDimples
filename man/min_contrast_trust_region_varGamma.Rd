@@ -48,14 +48,20 @@ min_contrast_trust_region_varGamma(
 }
 \arguments{
 \item{params}{Initial guess for the parameters, \verb{(log kappa, log scale, log mu, nu)}.
-The shape \code{nu} is on its natural scale, since it can be negative. It is held fixed
-unless 4 is in \code{parFreeIndex}.}
+The shape \code{nu} is on its natural scale, since it can be negative, and has to be greater
+than -1/2, below which \code{\link[spatstat.random]{rVarGamma}} cannot simulate. It is
+held fixed unless 4 is in \code{parFreeIndex}.}
 
 \item{parFreeIndex}{Indices of \code{params} to estimate. The default leaves \code{nu} fixed.
 If \code{nu} is freed, it is pre-fitted together with \verb{(log kappa, log scale)} in the
-K-function block. Note too that the trust region then mixes a multiplicative
-restriction on \verb{(kappa, scale, mu)} with an additive one on \code{nu}, and that
-\code{\link[spatstat.random]{rVarGamma}} cannot simulate at \code{nu <= -1/2}.}
+K-function block, and the optimizer works with \code{log(nu + 1/2)} in its place (see
+\code{\link{to_optimizer_scale}}). No step can then take \code{nu} to -1/2 or below, and the
+trust region restricts \code{nu + 1/2} multiplicatively, as it does \code{kappa}, \code{scale} and
+\code{mu}. A trust radius of 0.2 lets \code{nu + 1/2} change by a factor of up to
+\eqn{e^{0.2} \approx 1.22}: from \code{nu = 5/2} to between 1.96 and 3.16, and from \code{nu = 0}
+to between -0.09 and 0.11. If the data drive \code{nu} towards -1/2, \code{log(nu + 1/2)} keeps
+falling while \code{nu} itself barely moves, and the fit stops on \code{deltaMin} or \code{max.iter}
+rather than converging. Such a fit puts \code{nu} at the boundary; it does not estimate it.}
 
 \item{repRange}{Repulsion range}
 
@@ -288,8 +294,10 @@ Set to 0 to skip pre-fitting altogether.}
 }
 \value{
 A list with \code{params} (the matrix of free-coordinate iterates of the main fit,
-one row per step), \code{f_vals} (the contrast value at each iterate), \code{update_evals} (the
-per-step \code{\link{trust_step}} and \code{\link{evaluate_improvement}} output),
+one row per step, with \code{nu} on its natural scale), \code{f_vals} (the contrast value at each
+iterate), \code{update_evals} (the per-step \code{\link{trust_step}} and
+\code{\link{evaluate_improvement}} output, on the optimizer's scale, so with
+\code{log(nu + 1/2)} in place of a free \code{nu}),
 \code{prefitResults} (the same three quantities for each pre-fitting block, or \code{NULL} when no
 pre-fitting was done), and \code{prefitMoves} (the distance each pre-fitting cycle moved the
 parameters, the series \code{tolPrefitLoops} is tested against). Both prefit entries are

@@ -24,13 +24,19 @@
 #' repeated for the Variance gamma process.
 #'
 #' @param params Initial guess for the parameters, `(log kappa, log scale, log mu, nu)`.
-#' The shape `nu` is on its natural scale, since it can be negative. It is held fixed
-#' unless 4 is in `parFreeIndex`.
+#' The shape `nu` is on its natural scale, since it can be negative, and has to be greater
+#' than -1/2, below which \code{\link[spatstat.random]{rVarGamma}} cannot simulate. It is
+#' held fixed unless 4 is in `parFreeIndex`.
 #' @param parFreeIndex Indices of `params` to estimate. The default leaves `nu` fixed.
 #' If `nu` is freed, it is pre-fitted together with `(log kappa, log scale)` in the
-#' K-function block. Note too that the trust region then mixes a multiplicative
-#' restriction on `(kappa, scale, mu)` with an additive one on `nu`, and that
-#' \code{\link[spatstat.random]{rVarGamma}} cannot simulate at `nu <= -1/2`.
+#' K-function block, and the optimizer works with `log(nu + 1/2)` in its place (see
+#' \code{\link{to_optimizer_scale}}). No step can then take `nu` to -1/2 or below, and the
+#' trust region restricts `nu + 1/2` multiplicatively, as it does `kappa`, `scale` and
+#' `mu`. A trust radius of 0.2 lets `nu + 1/2` change by a factor of up to
+#' \eqn{e^{0.2} \approx 1.22}: from `nu = 5/2` to between 1.96 and 3.16, and from `nu = 0`
+#' to between -0.09 and 0.11. If the data drive `nu` towards -1/2, `log(nu + 1/2)` keeps
+#' falling while `nu` itself barely moves, and the fit stops on `deltaMin` or `max.iter`
+#' rather than converging. Such a fit puts `nu` at the boundary; it does not estimate it.
 #' @param thinningType Type of Matern thinning, 1, 2 or 3, see \code{\link{matern.thinning}}.
 #' It only changes how the ensembles are simulated. The importance sampling weights are
 #' taken over the parents and the unthinned daughters, and the thinning does not depend
@@ -45,8 +51,10 @@
 #' @inheritParams trust_region_loop
 #'
 #' @return A list with `params` (the matrix of free-coordinate iterates of the main fit,
-#' one row per step), `f_vals` (the contrast value at each iterate), `update_evals` (the
-#' per-step \code{\link{trust_step}} and \code{\link{evaluate_improvement}} output),
+#' one row per step, with `nu` on its natural scale), `f_vals` (the contrast value at each
+#' iterate), `update_evals` (the per-step \code{\link{trust_step}} and
+#' \code{\link{evaluate_improvement}} output, on the optimizer's scale, so with
+#' `log(nu + 1/2)` in place of a free `nu`),
 #' `prefitResults` (the same three quantities for each pre-fitting block, or `NULL` when no
 #' pre-fitting was done), and `prefitMoves` (the distance each pre-fitting cycle moved the
 #' parameters, the series `tolPrefitLoops` is tested against). Both prefit entries are
@@ -77,6 +85,10 @@ min_contrast_trust_region_varGamma <- function(params, parFreeIndex = c(1, 2, 3)
   }
   if(length(params) != 4){
     stop("params must be (log kappa, log scale, log mu, nu), of length 4.")
+  }
+  # Caught here, fixed or free, rather than by rVarGamma on the first simulation.
+  if(!(params[4] > -1/2)){
+    stop("nu must be greater than -1/2, the smallest shape rVarGamma can simulate.")
   }
   method.main <- match.arg(method.main)
   method.prefit <- match.arg(method.prefit)
