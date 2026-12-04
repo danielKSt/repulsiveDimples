@@ -116,20 +116,21 @@ simulate_for_study_settings <- function(parVarGamma, studyNr, nTrue, nUnions, si
 # Study runs: ----
 
 # Starting parameters: fit the unthinned Variance gamma K-function to the union estimate
-# with nu fixed at its true value, and back out mu from the intensity the thinning would
-# have produced. As for the Thomas studies, the type 2 intensity is used for every thinning
-# type, to avoid Lambert's W function in type 1, and since type 3 has no closed form.
+# with nu fixed at `nu`, by default its true value, and back out mu from the intensity the
+# thinning would have produced. As for the Thomas studies, the type 2 intensity is used for
+# every thinning type, to avoid Lambert's W function in type 1, and since type 3 has no
+# closed form. quad_run_free_nu.R passes a common `nu` instead, see there for why.
 #
 # Returns (log kappa, log scale, log mu, nu), the parameter vector
 # min_contrast_trust_region_varGamma takes.
-study_start_params <- function(K_hat_unions, par_varGamma, rho_hat){
+study_start_params <- function(K_hat_unions, par_varGamma, rho_hat, nu = par_varGamma$nu){
   # $clustpar rather than $par, which calls the scale eta (Jalilian et al.'s name for it).
-  start_fitted <- vargamma.estK(X = K_hat_unions, nu = par_varGamma$nu,
+  start_fitted <- vargamma.estK(X = K_hat_unions, nu = nu,
                                 rmin = 2*par_varGamma$rRange, rmax = 3)$clustpar
   lambda <- -log(1 - pi*rho_hat*par_varGamma$rRange^2)/(pi*par_varGamma$rRange^2)
   start_params <- c(log(c(start_fitted[["kappa"]], start_fitted[["scale"]],
                           lambda/start_fitted[["kappa"]])),
-                    par_varGamma$nu)
+                    nu)
   names(start_params) <- c("kappa", "scale", "mu", "nu")
   return(start_params)
 }
@@ -140,16 +141,19 @@ study_start_params <- function(K_hat_unions, par_varGamma, rho_hat){
 #
 # max.iter.prefit iterations allowed inside each pre-fitting block, which differs by study
 # maxPrefitLoops  most pre-fitting cycles, a cap on the package's tolPrefitLoops
+# parFreeIndex    the parameters to estimate, (kappa, scale, mu) by default and 1:4 to free
+#                 nu as well
 #
 # The seed is not set here: the caller sets it, and should also have set
 # options(mc.cores = 1), see run_study for why.
 fit_trust_region <- function(start_params, par_varGamma, rho_hat, K_hat, nSims, thinningType,
-                             eta_trust, max.iter.prefit, maxPrefitLoops = 8){
+                             eta_trust, max.iter.prefit, maxPrefitLoops = 8,
+                             parFreeIndex = c(1, 2, 3)){
   # Timed inside the worker and around the fit alone. `secs` is what the study costs in
   # practice, inflated by whatever the sibling workers are doing, and `cpu_secs` is the
   # work this fit actually did.
   t0  <- proc.time()
-  res <- min_contrast_trust_region_varGamma(params = start_params, parFreeIndex = c(1, 2, 3),
+  res <- min_contrast_trust_region_varGamma(params = start_params, parFreeIndex = parFreeIndex,
                                             repRange = par_varGamma$rRange,
                                             rho_hat = rho_hat, K_hat = K_hat,
                                             xlims = c(0, 3), ylims = c(0, 3), nSims = nSims,
@@ -178,12 +182,14 @@ fit_trust_region <- function(start_params, par_varGamma, rho_hat, K_hat, nSims, 
 # eta_trust      passed to the fit, see min_contrast_trust_region_varGamma
 # max.iter.prefit iterations allowed inside each pre-fitting block, which differs by study
 # maxPrefitLoops  most pre-fitting cycles, see fit_trust_region
+# parFreeIndex    the parameters to estimate, see fit_trust_region. Saved with the results,
+#                 since it decides how many columns the fitted parameters have.
 #
 # Each level is saved as it finishes, and the level files are deleted once the combined
 # file is saved, as for the Thomas studies.
 run_study <- function(study, variant, start_params, par_varGamma, rho_hat, K_hat,
                       thinningType, eta_trust, max.iter.prefit, maxPrefitLoops = 8,
-                      nRuns = 200, nCores = 32,
+                      parFreeIndex = c(1, 2, 3), nRuns = 200, nCores = 32,
                       nSimsLevels = c(500, 1000, 5000, 10000),
                       seedBases = c(10000, 20000, 30000, 40000)){
   fit_one <- function(i, nSims, seedBase){
@@ -195,7 +201,8 @@ run_study <- function(study, variant, start_params, par_varGamma, rho_hat, K_hat
     fit_trust_region(start_params = start_params, par_varGamma = par_varGamma,
                      rho_hat = rho_hat, K_hat = K_hat, nSims = nSims,
                      thinningType = thinningType, eta_trust = eta_trust,
-                     max.iter.prefit = max.iter.prefit, maxPrefitLoops = maxPrefitLoops)
+                     max.iter.prefit = max.iter.prefit, maxPrefitLoops = maxPrefitLoops,
+                     parFreeIndex = parFreeIndex)
   }
 
   run_level <- function(nSims, seedBase){
@@ -204,7 +211,7 @@ run_study <- function(study, variant, start_params, par_varGamma, rho_hat, K_hat
     res <- mcprogress::pmclapply(seq_len(nRuns), fit_one, nSims = nSims, seedBase = seedBase,
                                  mc.cores = nCores, mc.preschedule = FALSE)
     save(res, nRuns, nSims, seedBase, thinningType, eta_trust, max.iter.prefit, maxPrefitLoops,
-         start_params, par_varGamma, rho_hat, K_hat, file = level_file(nSims))
+         parFreeIndex, start_params, par_varGamma, rho_hat, K_hat, file = level_file(nSims))
     ok <- !vapply(res, inherits, logical(1), "try-error")
     timing <- if(any(ok)){
       perFit <- vapply(res[ok], function(f) f$secs, numeric(1))
@@ -234,7 +241,7 @@ run_study <- function(study, variant, start_params, par_varGamma, rho_hat, K_hat
   # One element per ensemble size, each list(res = <fits>, nSims = <size>), the shape the
   # Thomas results_analysis_helpers.R expects.
   save(res, nRuns, thinningType, eta_trust, max.iter.prefit, maxPrefitLoops, seedBases,
-       start_params, par_varGamma, rho_hat, K_hat,
+       parFreeIndex, start_params, par_varGamma, rho_hat, K_hat,
        file = paste0(resFolder, study, "_", variant, ".RDa"))
   file.remove(level_file(unique(nSimsLevels)))
   return(invisible(res))
