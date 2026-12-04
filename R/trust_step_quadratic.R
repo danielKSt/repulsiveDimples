@@ -384,7 +384,10 @@ quadratic_interp_set <- function(x_0, box, delta, trust_function, eta_trust, nSi
   # Free coordinate 2 is sigma whenever the free set starts at log kappa, which covers
   # both the main fit and the K-function block. On any other subset this groups by
   # whatever coordinate happens to sit there, which costs nothing beyond the ordering
-  # being no better than arbitrary.
+  # being no better than arbitrary. With a free Variance gamma nu it is log omega (see
+  # to_optimizer_scale), and the kernel sums are kept for one (scale, nu) at a time, so
+  # what is shared is then only between points that leave nu where it is as well. That
+  # was already so with log scale in its place.
   sigma_col <- if(n >= 2) 2 else 1
   visit <- order(S[, sigma_col])
   for(idx in visit){

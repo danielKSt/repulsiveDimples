@@ -15,7 +15,8 @@ from_optimizer_scale(x, index, kernelType = "thomas")
 vector, or a matrix with one such vector per row.}
 
 \item{index}{Positions in the full parameter vector that the entries of \code{x} hold, in
-order, such as \code{parFreeIndex}. For \code{kernelType = "varGamma"}, position 4 is \code{nu}.}
+order, such as \code{parFreeIndex}. For \code{kernelType = "varGamma"}, position 2 is
+\verb{log scale} and position 4 is \code{nu}.}
 
 \item{kernelType}{Which cluster process the parameters belong to, \code{"thomas"} or
 \code{"varGamma"}.}
@@ -25,11 +26,36 @@ order, such as \code{parFreeIndex}. For \code{kernelType = "varGamma"}, position
 }
 \description{
 The trust region steps in coordinates in which every parameter is unbounded, so that no
-step can leave the parameter space. The log-scale parameters already are, and for
-\code{kernelType = "thomas"} the two scales coincide. The Variance gamma shape \code{nu} is not:
-\code{\link[spatstat.random]{rVarGamma}} cannot simulate at \code{nu <= -1/2}. The optimizer
-works with \code{log(nu + 1/2)} in its place, which is \code{log(nu.pcf/2)}, with
-\code{nu.pcf = 2*nu + 1} the shape of the pair correlation function in spatstat's terms.
-The trust region then restricts every parameter multiplicatively, \code{nu + 1/2} as it does
-\code{kappa}, \code{scale} and \code{mu}.
+step can leave the parameter space, and in which the axes are as close as can be
+arranged to the directions the contrast function separates. The log-scale parameters
+are unbounded already, and for \code{kernelType = "thomas"} the two scales coincide. A free
+Variance gamma shape \code{nu} changes two things.
+
+\code{nu} itself is replaced by \code{log(nu + 1/2)}, since
+\code{\link[spatstat.random]{rVarGamma}} cannot simulate at \code{nu <= -1/2}. That is
+\code{log(nu.pcf/2)}, with \code{nu.pcf = 2*nu + 1} the shape of the pair correlation function in
+spatstat's terms, and it makes the trust region restrict \code{nu + 1/2} multiplicatively,
+as it does \code{kappa}, \code{scale} and \code{mu}.
+
+\verb{log scale} is replaced by \verb{log omega}, with \eqn{\omega = \sigma\sqrt{2(\nu + 1)}} the
+standard deviation of a daughter's displacement from its parent along each axis: the
+mixing variance of the kernel is Gamma\eqn{(\nu + 1)} with mean \eqn{2\sigma^2(\nu + 1)}.
+It is the \code{sigma} of the Thomas process the kernel tends to as \code{nu} grows at fixed
+\eqn{\omega}. A step in \code{nu} then changes the shape of the clusters at a fixed size,
+instead of changing both. At fixed \code{scale} the K-function contrast has a long, narrow
+valley that runs close to constant \eqn{\omega} (see
+\code{simulation_studies/VarGamma/Ridge_check}). At the true parameters of study1
+(\code{nu = 0.5}) and study4 (\code{nu = 2.5}), two 2000-pattern ensembles each, the valley floor
+fell by 0.34 to 0.38 and by 0.44 in \verb{log scale} per unit of \code{log(nu + 1/2)}, against 0.33
+and 0.43 along constant \eqn{\omega}. Where the fitted surface was positive definite, the
+contrast curved 18 to 119 times more steeply along the \code{nu} axis than along the valley at
+fixed \code{scale}, and 1.0 to 1.9 times at fixed \eqn{\omega}. The importance sampling
+followed suit: keeping ESS/nSims at 0.6 or more, the \code{nu} axis reached, at its widest
+over the two ensembles,
+\verb{[0.26, 0.82]} and \verb{[1.96, 3.16]} at fixed \code{scale}, and \verb{[0.05, 1.90]} and
+\verb{[0.72, 9.46]} at fixed \eqn{\omega}, the last ending where the profile did.
+
+The scale is only replaced alongside a free \code{nu}. With \code{nu} fixed, \verb{log omega} is
+\verb{log scale} moved by a constant, which changes nothing for the trust region, so fits with
+\code{nu} fixed run on exactly the coordinates they always have.
 }

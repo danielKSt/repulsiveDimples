@@ -25,18 +25,26 @@
 #'
 #' @param params Initial guess for the parameters, `(log kappa, log scale, log mu, nu)`.
 #' The shape `nu` is on its natural scale, since it can be negative, and has to be greater
-#' than -1/2, below which \code{\link[spatstat.random]{rVarGamma}} cannot simulate. It is
-#' held fixed unless 4 is in `parFreeIndex`.
+#' than -1/2, below which \code{\link[spatstat.random]{rVarGamma}} cannot simulate, and at
+#' most `nu.max`. It is held fixed unless 4 is in `parFreeIndex`.
 #' @param parFreeIndex Indices of `params` to estimate. The default leaves `nu` fixed.
 #' If `nu` is freed, it is pre-fitted together with `(log kappa, log scale)` in the
-#' K-function block, and the optimizer works with `log(nu + 1/2)` in its place (see
-#' \code{\link{to_optimizer_scale}}). No step can then take `nu` to -1/2 or below, and the
-#' trust region restricts `nu + 1/2` multiplicatively, as it does `kappa`, `scale` and
-#' `mu`. A trust radius of 0.2 lets `nu + 1/2` change by a factor of up to
-#' \eqn{e^{0.2} \approx 1.22}: from `nu = 5/2` to between 1.96 and 3.16, and from `nu = 0`
-#' to between -0.09 and 0.11. If the data drive `nu` towards -1/2, `log(nu + 1/2)` keeps
-#' falling while `nu` itself barely moves, and the fit stops on `deltaMin` or `max.iter`
-#' rather than converging. Such a fit puts `nu` at the boundary; it does not estimate it.
+#' K-function block, and the optimizer works with `log(nu + 1/2)` in its place and, if
+#' the scale is free too, with `log omega` in place of `log scale`, where
+#' \eqn{\omega = \sigma\sqrt{2(\nu + 1)}} is the cluster size (see
+#' \code{\link{to_optimizer_scale}}).
+#'
+#' No step can then take `nu` to -1/2 or below, and the trust region restricts `nu + 1/2`
+#' multiplicatively, as it does `kappa`, `scale` and `mu`. A trust radius of 0.2 lets
+#' `nu + 1/2` change by a factor of up to \eqn{e^{0.2} \approx 1.22}: from `nu = 5/2` to
+#' between 1.96 and 3.16, and from `nu = 0` to between -0.09 and 0.11. If the data drive
+#' `nu` towards -1/2, `log(nu + 1/2)` keeps falling while `nu` itself barely moves, and the
+#' fit stops on `deltaMin` or `max.iter` rather than converging. Such a fit puts `nu` at
+#' the boundary; it does not estimate it. The same goes for a fit that ends at `nu.max`.
+#'
+#' A step in `nu` holds the cluster size fixed, and so moves `scale` with it. That follows
+#' the valley the K-function contrast has along constant \eqn{\omega}, which a step at
+#' fixed `scale` would cut straight across.
 #' @param thinningType Type of Matern thinning, 1, 2 or 3, see \code{\link{matern.thinning}}.
 #' It only changes how the ensembles are simulated. The importance sampling weights are
 #' taken over the parents and the unthinned daughters, and the thinning does not depend
@@ -54,7 +62,8 @@
 #' one row per step, with `nu` on its natural scale), `f_vals` (the contrast value at each
 #' iterate), `update_evals` (the per-step \code{\link{trust_step}} and
 #' \code{\link{evaluate_improvement}} output, on the optimizer's scale, so with
-#' `log(nu + 1/2)` in place of a free `nu`),
+#' `log(nu + 1/2)` in place of a free `nu`, and `log omega` in place of `log scale`
+#' alongside it),
 #' `prefitResults` (the same three quantities for each pre-fitting block, or `NULL` when no
 #' pre-fitting was done), and `prefitMoves` (the distance each pre-fitting cycle moved the
 #' parameters, the series `tolPrefitLoops` is tested against). Both prefit entries are
@@ -79,7 +88,8 @@ min_contrast_trust_region_varGamma <- function(params, parFreeIndex = c(1, 2, 3)
                                                bisection_iterations.prefit = 10,
                                                tolPrefitLoops = 0.05, maxPrefitLoops = 6,
                                                max.iter.prefit = 10,
-                                               tol = 10^-8, max.iter = 1000, printProgress = FALSE){
+                                               tol = 10^-8, max.iter = 1000, printProgress = FALSE,
+                                               nu.max = 50){
   if(max.iter < 1){
     stop("max.iter must be at least 1.")
   }
@@ -89,6 +99,9 @@ min_contrast_trust_region_varGamma <- function(params, parFreeIndex = c(1, 2, 3)
   # Caught here, fixed or free, rather than by rVarGamma on the first simulation.
   if(!(params[4] > -1/2)){
     stop("nu must be greater than -1/2, the smallest shape rVarGamma can simulate.")
+  }
+  if(params[4] > nu.max){
+    stop("nu must be at most nu.max (", nu.max, "). Raise nu.max to start above it.")
   }
   method.main <- match.arg(method.main)
   method.prefit <- match.arg(method.prefit)
@@ -127,7 +140,7 @@ min_contrast_trust_region_varGamma <- function(params, parFreeIndex = c(1, 2, 3)
                                   method = method.prefit,
                                   interp_fraction = interp_fraction.prefit,
                                   bisection_iterations = bisection_iterations.prefit,
-                                  tol = tol)
+                                  tol = tol, nu.max = nu.max)
     params <- prefit$params
     prefitResults <- prefit$prefitResults
     prefitMoves <- prefit$prefitMoves
@@ -153,7 +166,7 @@ min_contrast_trust_region_varGamma <- function(params, parFreeIndex = c(1, 2, 3)
                            bisection_iterations = bisection_iterations.main,
                            tol = tol, max.iter = max.iter,
                            printProgress = printProgress,
-                           label = "main fit")
+                           label = "main fit", nu.max = nu.max)
 
   return(list(params = res$x_seq,
               f_vals = res$f_vals,

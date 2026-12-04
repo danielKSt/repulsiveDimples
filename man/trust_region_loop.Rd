@@ -36,7 +36,8 @@ trust_region_loop(
   tol = 10^-8,
   max.iter = 1000,
   printProgress = FALSE,
-  label = "trust region"
+  label = "trust region",
+  nu.max = 50
 )
 }
 \arguments{
@@ -44,8 +45,9 @@ trust_region_loop(
 uses: \verb{(log kappa, log sigma, log mu)} for \code{kernelType = "thomas"} and
 \verb{(log kappa, log scale, log mu, nu)} for \code{kernelType = "varGamma"}, where the shape \code{nu}
 is on its natural scale since it can be negative. Entries outside \code{parFreeIndex} are
-held fixed throughout. A free \code{nu} is mapped to the optimizer's scale and back before
-the first simulation, which can move it in the last bit.}
+held fixed throughout. A free \code{nu}, and with it a free scale, is mapped to the
+optimizer's scale and back before the first simulation, which can move it in the last
+bit. It has to lie in the parameter space, with \code{nu} at most \code{nu.max}.}
 
 \item{parFreeIndex}{Indices of \code{params} to estimate.}
 
@@ -228,6 +230,13 @@ default) or \code{"conjugate"} (the original method, and the default until 2026-
 \item{printProgress}{Set to TRUE to get updates on progress while running.}
 
 \item{label}{Name for this fit, used only in the progress messages.}
+
+\item{nu.max}{Largest value a free Variance gamma shape \code{nu} may take; points beyond it
+are treated as outside the parameter space. The mixing variance of the kernel has a
+coefficient of variation of \eqn{1/\sqrt{\nu + 1}}, 0.14 at the default of 50, and from
+there on the process is a Thomas process for any practical purpose. Along \code{nu} at fixed
+cluster size, which is the optimizer's \code{nu} axis, the contrast then hardly changes, and
+without a cap a fit could wander off along it. Ignored for \code{kernelType = "thomas"}.}
 }
 \value{
 A list with \code{params} (the full parameter vector at the final iterate, with the
@@ -256,8 +265,15 @@ iterate unchanged and is itself the trust region minimiser, or once the trust ra
 has shrunk below \code{deltaMin}.
 
 The steps are taken on the optimizer's scale, see \code{\link{to_optimizer_scale}}.
-That is the log-scale parameter vector itself, except for a free Variance gamma shape
-\code{nu}, which is replaced by \code{log(nu + 1/2)} so that no step can take it to -1/2 or
-below. The trust radii are distances on that scale. The parameters going in and coming
-out are on the model scale.
+That is the log-scale parameter vector itself, except with a free Variance gamma shape
+\code{nu}: \code{nu} is replaced by \code{log(nu + 1/2)}, so that no step can take it to -1/2 or below,
+and \verb{log scale} by \verb{log omega}, the log of the cluster size. The trust radii are
+distances on that scale. The parameters going in and coming out are on the model scale.
+
+Any point outside the parameter space that a step does reach (see
+\code{\link{params_in_range}}), or with a free \code{nu} above \code{nu.max}, is reported to the
+step as one the importance sampling cannot support, with an effective sample size of 0,
+rather than evaluated. Both step methods already stay clear of such points: they are
+recorded among the breakdown bounds, and never proposed. A point inside the parameter
+space is evaluated exactly as before, so fits that never left it are unchanged.
 }

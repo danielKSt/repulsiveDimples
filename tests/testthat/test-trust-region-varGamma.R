@@ -118,7 +118,7 @@ test_that("the optimizer's scale replaces a free nu by log(nu + 1/2) and nothing
   x <- c(log(3), log(0.08), 5/2)
   idx <- c(1, 2, 4)
   y <- to_optimizer_scale(x, idx, "varGamma")
-  expect_equal(y, c(log(3), log(0.08), log(3)))
+  expect_equal(y, c(log(3), log(0.08*sqrt(2*(5/2 + 1))), log(3)))
   expect_equal(from_optimizer_scale(y, idx, "varGamma"), x)
   # Without nu among the coordinates, and for the Thomas process, the scales coincide.
   expect_identical(to_optimizer_scale(x[1:2], 1:2, "varGamma"), x[1:2])
@@ -131,6 +131,40 @@ test_that("the optimizer's scale replaces a free nu by log(nu + 1/2) and nothing
   # Wherever the optimizer goes, nu comes back above -1/2.
   expect_true(all(from_optimizer_scale(c(-20, 0, 20), c(4, 4, 4), "varGamma") > -1/2))
   expect_error(to_optimizer_scale(-1/2, 4, "varGamma"), "-1/2")
+})
+
+test_that("the scale becomes log omega only alongside a free nu", {
+  # omega = scale*sqrt(2(nu + 1)) is the standard deviation of a daughter's displacement
+  # along each axis: the per-axis variance of the kernel is 2*scale^2*(nu + 1).
+  scale <- 0.08; nu <- 1.3
+  k <- function(r) (r/scale)^nu*besselK(r/scale, nu)/(pi*2^(nu + 1)*scale^2*gamma(nu + 1))
+  per_axis_var <- integrate(function(r) r^2*k(r)*2*pi*r, 0, Inf)$value/2
+  omega <- exp(to_optimizer_scale(c(log(scale), nu), c(2, 4), "varGamma")[1])
+  expect_equal(omega^2, per_axis_var, tolerance = 1e-6)
+  # With the scale fixed there is nothing to hold the cluster size with, and with nu fixed
+  # log omega would only be log scale moved by a constant.
+  expect_identical(to_optimizer_scale(c(log(3), log(4), nu), c(1, 3, 4), "varGamma")[1:2],
+                   c(log(3), log(4)))
+  expect_identical(to_optimizer_scale(c(log(3), log(scale), log(4)), 1:3, "varGamma"),
+                   c(log(3), log(scale), log(4)))
+  # A named vector keeps its names, as study start parameters carry them.
+  named <- c(kappa = log(3), scale = log(scale), mu = log(4), nu = nu)
+  expect_named(to_optimizer_scale(named, 1:4, "varGamma"), names(named))
+  expect_equal(from_optimizer_scale(to_optimizer_scale(named, 1:4, "varGamma"), 1:4, "varGamma"),
+               named)
+})
+
+test_that("params_in_range accepts the parameter space and nothing else", {
+  vg <- c(log(3), log(0.08), log(4), 1/2)
+  expect_true(params_in_range(vg, "varGamma"))
+  expect_true(params_in_range(vg[1:3], "thomas"))
+  expect_false(params_in_range(replace(vg, 4, -1/2), "varGamma"))
+  expect_true(params_in_range(replace(vg, 4, 50), "varGamma", nu.max = 50))
+  expect_false(params_in_range(replace(vg, 4, 50.5), "varGamma", nu.max = 50))
+  # Log-scale entries that round to 0 or overflow on the natural scale.
+  expect_false(params_in_range(replace(vg, 1, -800), "varGamma"))
+  expect_false(params_in_range(replace(vg, 2, 800), "varGamma"))
+  expect_false(params_in_range(replace(vg[1:3], 3, NaN), "thomas"))
 })
 
 test_that("a free nu near -1/2 stays above it however large the trust radius", {
@@ -152,11 +186,56 @@ test_that("a free nu near -1/2 stays above it however large the trust radius", {
   expect_true(all(res$x_seq[, 4] > -1/2))
   expect_equal(res$x_seq[1, ], params)
   expect_identical(res$params, res$x_seq[nrow(res$x_seq), ])
-  # update_evals stays on the optimizer's scale, where nu is log(nu + 1/2).
+  # update_evals stays on the optimizer's scale, where nu is log(nu + 1/2) and the scale
+  # is log omega.
   expect_length(res$update_evals, nrow(res$x_seq) - 1L)
   for (k in seq_along(res$update_evals)) {
-    expect_equal(exp(res$update_evals[[k]]$update_eval$x[4]) - 1/2, res$x_seq[k + 1, 4])
+    x_k <- res$update_evals[[k]]$update_eval$x
+    expect_equal(exp(x_k[4]) - 1/2, res$x_seq[k + 1, 4])
+    expect_equal(from_optimizer_scale(x_k, 1:4, "varGamma"), res$x_seq[k + 1, ])
   }
+})
+
+test_that("a free nu never goes past nu.max, and no point past it is evaluated", {
+  # A cap just above the start, with a radius that would carry nu well past it. Every
+  # evaluation is recorded on the way, so the safety net is checked on what reached the
+  # weights, not only on the iterates.
+  # The contrast is replaced by one whose minimum is at nu = 10, so every step pulls nu up
+  # against the cap. Its small random term stands in for the sampling error of a real
+  # contrast: once the cap binds, a step can stay at x_0, and evaluate_improvement divides
+  # the change in the contrast there by a predicted change of 0.
+  f <- vg_fixture()
+  seen_nu <- numeric(0)
+  local_mocked_bindings(contrast_is = function(..., params_new) {
+    seen_nu <<- c(seen_nu, params_new[4])
+    list(f_est = (params_new[4] - 10)^2 + sum((params_new[1:3] - f$params[1:3])^2) +
+           stats::runif(1, 0, 1e-8),
+         ess = f$nSims, daughter_kernel_cache = NULL)
+  }, .package = "repulsiveDimples")
+  old <- options(mc.cores = 1)
+  on.exit(options(old), add = TRUE)
+  set.seed(6)
+  res <- trust_region_loop(params = f$params, parFreeIndex = 1:4, kernelType = "varGamma",
+                           repRange = f$repRange, rho_hat = f$rho_hat, K_hat = f$K_hat,
+                           xlims = f$xlims, ylims = f$ylims, nSims = f$nSims,
+                           deltaInit = 1, eta = 0.05, deltaMax = 2, wq = c(1, 1/4),
+                           eta_trust = 0.5, eta_converged = 1, max.iter = 3,
+                           bisection_iterations = 4, nu.max = 0.6)
+  expect_true(length(seen_nu) > 0)
+  expect_true(all(seen_nu <= 0.6))
+  expect_true(all(res$x_seq[, 4] <= 0.6))
+})
+
+test_that("trust_region_loop refuses to start outside the parameter space", {
+  f <- vg_fixture()
+  start <- function(params, ...) {
+    trust_region_loop(params = params, parFreeIndex = 1:4, kernelType = "varGamma",
+                      repRange = f$repRange, rho_hat = f$rho_hat, K_hat = f$K_hat,
+                      xlims = f$xlims, ylims = f$ylims, nSims = f$nSims, deltaInit = 1,
+                      eta = 0.05, deltaMax = 2, max.iter = 2, ...)
+  }
+  expect_error(start(replace(f$params, 4, -0.6)), "parameter space")
+  expect_error(start(f$params, nu.max = 0.4), "parameter space")
 })
 
 test_that("min_contrast_trust_region_varGamma refuses nu at or below -1/2, free or fixed", {
@@ -170,6 +249,14 @@ test_that("min_contrast_trust_region_varGamma refuses nu at or below -1/2, free 
                                                     nSims = f$nSims, deltaInit = 0.2,
                                                     eta = 0.05, deltaMax = 1),
                  "-1/2")
+    expect_error(min_contrast_trust_region_varGamma(params = c(f$params[1:3], 60),
+                                                    parFreeIndex = free,
+                                                    repRange = f$repRange,
+                                                    rho_hat = f$rho_hat, K_hat = f$K_hat,
+                                                    xlims = f$xlims, ylims = f$ylims,
+                                                    nSims = f$nSims, deltaInit = 0.2,
+                                                    eta = 0.05, deltaMax = 1),
+                 "nu.max")
   }
 })
 

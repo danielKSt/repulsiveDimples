@@ -18,17 +18,25 @@
 #' has shrunk below `deltaMin`.
 #'
 #' The steps are taken on the optimizer's scale, see \code{\link{to_optimizer_scale}}.
-#' That is the log-scale parameter vector itself, except for a free Variance gamma shape
-#' `nu`, which is replaced by `log(nu + 1/2)` so that no step can take it to -1/2 or
-#' below. The trust radii are distances on that scale. The parameters going in and coming
-#' out are on the model scale.
+#' That is the log-scale parameter vector itself, except with a free Variance gamma shape
+#' `nu`: `nu` is replaced by `log(nu + 1/2)`, so that no step can take it to -1/2 or below,
+#' and `log scale` by `log omega`, the log of the cluster size. The trust radii are
+#' distances on that scale. The parameters going in and coming out are on the model scale.
+#'
+#' Any point outside the parameter space that a step does reach (see
+#' \code{\link{params_in_range}}), or with a free `nu` above `nu.max`, is reported to the
+#' step as one the importance sampling cannot support, with an effective sample size of 0,
+#' rather than evaluated. Both step methods already stay clear of such points: they are
+#' recorded among the breakdown bounds, and never proposed. A point inside the parameter
+#' space is evaluated exactly as before, so fits that never left it are unchanged.
 #'
 #' @param params Full log-scale parameter vector to start from, in the order the kernel
 #' uses: `(log kappa, log sigma, log mu)` for `kernelType = "thomas"` and
 #' `(log kappa, log scale, log mu, nu)` for `kernelType = "varGamma"`, where the shape `nu`
 #' is on its natural scale since it can be negative. Entries outside `parFreeIndex` are
-#' held fixed throughout. A free `nu` is mapped to the optimizer's scale and back before
-#' the first simulation, which can move it in the last bit.
+#' held fixed throughout. A free `nu`, and with it a free scale, is mapped to the
+#' optimizer's scale and back before the first simulation, which can move it in the last
+#' bit. It has to lie in the parameter space, with `nu` at most `nu.max`.
 #' @param parFreeIndex Indices of `params` to estimate.
 #' @param kernelType Which cluster process to fit, which decides how the ensembles are
 #' simulated and how the importance sampling weights are computed. `"thomas"` or
@@ -180,6 +188,12 @@
 #' @param max.iter Maximum iterations.
 #' @param printProgress Set to TRUE to get updates on progress while running.
 #' @param label Name for this fit, used only in the progress messages.
+#' @param nu.max Largest value a free Variance gamma shape `nu` may take; points beyond it
+#' are treated as outside the parameter space. The mixing variance of the kernel has a
+#' coefficient of variation of \eqn{1/\sqrt{\nu + 1}}, 0.14 at the default of 50, and from
+#' there on the process is a Thomas process for any practical purpose. Along `nu` at fixed
+#' cluster size, which is the optimizer's `nu` axis, the contrast then hardly changes, and
+#' without a cap a fit could wander off along it. Ignored for `kernelType = "thomas"`.
 #'
 #' @return A list with `params` (the full parameter vector at the final iterate, with the
 #' fixed entries untouched), `x_seq` (matrix of free-coordinate iterates, one row per
@@ -198,9 +212,13 @@ trust_region_loop <- function(params, parFreeIndex, kernelType = "thomas", repRa
                               method = c("quadratic", "conjugate"),
                               interp_fraction = 0.25, bisection_iterations = 10,
                               tol = 10^-8, max.iter = 1000, printProgress = FALSE,
-                              label = "trust region"){
+                              label = "trust region", nu.max = 50){
   method <- match.arg(method)
   K_hat <- restrict_K_hat(K_hat, r0)
+  if(!params_in_range(params, kernelType, nu.max)){
+    stop("params must start in the parameter space, see params_in_range",
+         if(identical(kernelType, "varGamma")) ", with nu in (-1/2, nu.max]", ".")
+  }
   # The iterates, and everything trust_step and evaluate_improvement work with, are on the
   # optimizer's scale, see to_optimizer_scale. `params` stays on the model scale, which
   # the simulation and the weights read, and its free entries are only ever set from an
@@ -208,10 +226,14 @@ trust_region_loop <- function(params, parFreeIndex, kernelType = "thomas", repRa
   to_opt <- function(x) to_optimizer_scale(x, parFreeIndex, kernelType)
   from_opt <- function(x) from_optimizer_scale(x, parFreeIndex, kernelType)
   xSim <- to_opt(params[parFreeIndex])
-  # log(nu + 1/2) need not invert to the last bit, and the weights and the kernel cache
+  # The transforms need not invert to the last bit, and the weights and the kernel cache
   # compare parameters with ==, so the ensemble has to be simulated at exactly what an
   # evaluation at xSim maps back to.
   params[parFreeIndex] <- from_opt(xSim)
+  # A free nu's cap, taken on the optimizer's scale: the round trip above can carry a
+  # start at exactly nu.max a bit past it, and log(nu + 1/2) cannot.
+  x_max <- rep(Inf, length(parFreeIndex))
+  x_max[optimizer_scale_positions(parFreeIndex, kernelType)$nu] <- log(nu.max + 1/2)
 
   # Initialize output: ----
   nSteps <- 1
@@ -232,6 +254,12 @@ trust_region_loop <- function(params, parFreeIndex, kernelType = "thomas", repRa
   trust_function <- function(x_new){
     params_new <- params
     params_new[parFreeIndex] <- from_opt(x_new)
+    # Outside the parameter space the weights cannot be computed, or the point cannot be
+    # simulated if a step goes on to propose it. Reporting it as a point the ensemble does
+    # not support keeps both step methods clear of it without ending the fit.
+    if(any(x_new > x_max) || !params_in_range(params_new, kernelType)){
+      return(list(f_est = Inf, ess = 0))
+    }
     res <- contrast_is(simStepRes = simStepRes, params_0 = params,
                        params_new = params_new, rho_hat = rho_hat, K_hat = K_hat,
                        wq = wq, normalized = normalized, parallel_IS_weights = TRUE,
@@ -442,56 +470,118 @@ trust_region_prefit <- function(params, parFreeIndex, KIndex, muIndex = 3, wq,
 #' Map parameters to and from the scale the trust region steps on
 #' @description
 #' The trust region steps in coordinates in which every parameter is unbounded, so that no
-#' step can leave the parameter space. The log-scale parameters already are, and for
-#' `kernelType = "thomas"` the two scales coincide. The Variance gamma shape `nu` is not:
-#' \code{\link[spatstat.random]{rVarGamma}} cannot simulate at `nu <= -1/2`. The optimizer
-#' works with `log(nu + 1/2)` in its place, which is `log(nu.pcf/2)`, with
-#' `nu.pcf = 2*nu + 1` the shape of the pair correlation function in spatstat's terms.
-#' The trust region then restricts every parameter multiplicatively, `nu + 1/2` as it does
-#' `kappa`, `scale` and `mu`.
+#' step can leave the parameter space, and in which the axes are as close as can be
+#' arranged to the directions the contrast function separates. The log-scale parameters
+#' are unbounded already, and for `kernelType = "thomas"` the two scales coincide. A free
+#' Variance gamma shape `nu` changes two things.
+#'
+#' `nu` itself is replaced by `log(nu + 1/2)`, since
+#' \code{\link[spatstat.random]{rVarGamma}} cannot simulate at `nu <= -1/2`. That is
+#' `log(nu.pcf/2)`, with `nu.pcf = 2*nu + 1` the shape of the pair correlation function in
+#' spatstat's terms, and it makes the trust region restrict `nu + 1/2` multiplicatively,
+#' as it does `kappa`, `scale` and `mu`.
+#'
+#' `log scale` is replaced by `log omega`, with \eqn{\omega = \sigma\sqrt{2(\nu + 1)}} the
+#' standard deviation of a daughter's displacement from its parent along each axis: the
+#' mixing variance of the kernel is Gamma\eqn{(\nu + 1)} with mean \eqn{2\sigma^2(\nu + 1)}.
+#' It is the `sigma` of the Thomas process the kernel tends to as `nu` grows at fixed
+#' \eqn{\omega}. A step in `nu` then changes the shape of the clusters at a fixed size,
+#' instead of changing both. At fixed `scale` the K-function contrast has a long, narrow
+#' valley that runs close to constant \eqn{\omega} (see
+#' `simulation_studies/VarGamma/Ridge_check`). At the true parameters of study1
+#' (`nu = 0.5`) and study4 (`nu = 2.5`), two 2000-pattern ensembles each, the valley floor
+#' fell by 0.34 to 0.38 and by 0.44 in `log scale` per unit of `log(nu + 1/2)`, against 0.33
+#' and 0.43 along constant \eqn{\omega}. Where the fitted surface was positive definite, the
+#' contrast curved 18 to 119 times more steeply along the `nu` axis than along the valley at
+#' fixed `scale`, and 1.0 to 1.9 times at fixed \eqn{\omega}. The importance sampling
+#' followed suit: keeping ESS/nSims at 0.6 or more, the `nu` axis reached, at its widest
+#' over the two ensembles,
+#' `[0.26, 0.82]` and `[1.96, 3.16]` at fixed `scale`, and `[0.05, 1.90]` and
+#' `[0.72, 9.46]` at fixed \eqn{\omega}, the last ending where the profile did.
+#'
+#' The scale is only replaced alongside a free `nu`. With `nu` fixed, `log omega` is
+#' `log scale` moved by a constant, which changes nothing for the trust region, so fits with
+#' `nu` fixed run on exactly the coordinates they always have.
 #'
 #' @param x Parameters on the model scale (`to_optimizer_scale`) or on the optimizer's
 #' (`from_optimizer_scale`), either a vector holding positions `index` of the full parameter
 #' vector, or a matrix with one such vector per row.
 #' @param index Positions in the full parameter vector that the entries of `x` hold, in
-#' order, such as `parFreeIndex`. For `kernelType = "varGamma"`, position 4 is `nu`.
+#' order, such as `parFreeIndex`. For `kernelType = "varGamma"`, position 2 is
+#' `log scale` and position 4 is `nu`.
 #' @param kernelType Which cluster process the parameters belong to, `"thomas"` or
 #' `"varGamma"`.
 #'
 #' @return `x` on the other scale, in the same shape.
 to_optimizer_scale <- function(x, index, kernelType = "thomas"){
-  at <- optimizer_scale_nu_position(index, kernelType)
-  if(!any(at)){
+  at <- optimizer_scale_positions(index, kernelType)
+  if(!any(at$nu)){
     return(x)
   }
-  nu <- if(is.matrix(x)) x[, at] else x[at]
+  m <- if(is.matrix(x)) x else matrix(x, nrow = 1)
+  nu <- m[, at$nu]
   if(!all(nu > -1/2)){
     stop("nu must be greater than -1/2, the smallest shape rVarGamma can simulate.")
   }
-  if(is.matrix(x)) x[, at] <- log(nu + 1/2) else x[at] <- log(nu + 1/2)
-  return(x)
+  if(any(at$scale)){
+    m[, at$scale] <- m[, at$scale] + log(2*(nu + 1))/2
+  }
+  m[, at$nu] <- log(nu + 1/2)
+  return(if(is.matrix(x)) m else stats::setNames(m[1, ], names(x)))
 }
 
 #' @rdname to_optimizer_scale
 from_optimizer_scale <- function(x, index, kernelType = "thomas"){
-  at <- optimizer_scale_nu_position(index, kernelType)
-  if(!any(at)){
+  at <- optimizer_scale_positions(index, kernelType)
+  if(!any(at$nu)){
     return(x)
   }
-  if(is.matrix(x)) x[, at] <- exp(x[, at]) - 1/2 else x[at] <- exp(x[at]) - 1/2
-  return(x)
+  m <- if(is.matrix(x)) x else matrix(x, nrow = 1)
+  nu <- exp(m[, at$nu]) - 1/2
+  m[, at$nu] <- nu
+  if(any(at$scale)){
+    m[, at$scale] <- m[, at$scale] - log(2*(nu + 1))/2
+  }
+  return(if(is.matrix(x)) m else stats::setNames(m[1, ], names(x)))
 }
 
-#' Which entries of a parameter subset are the Variance gamma shape
+#' Which entries of a parameter subset the optimizer's scale changes
 #' @description
-#' The entries \code{\link{to_optimizer_scale}} transforms: those of `index` that are
-#' position 4, `nu`, of a Variance gamma parameter vector. None for any other kernel.
+#' The entries \code{\link{to_optimizer_scale}} transforms. For a Variance gamma parameter
+#' vector, position 4, `nu`, and position 2, `log scale`, though the scale only when `nu`
+#' is among `index` too. None for any other kernel.
 #'
 #' @inheritParams to_optimizer_scale
 #'
-#' @return A logical vector along `index`.
-optimizer_scale_nu_position <- function(index, kernelType){
-  return(rep(identical(kernelType, "varGamma"), length(index)) & (index == 4))
+#' @return A list with `nu` and `scale`, each a logical vector along `index`.
+optimizer_scale_positions <- function(index, kernelType){
+  varGamma <- identical(kernelType, "varGamma")
+  nu <- varGamma & (index == 4)
+  return(list(nu = nu, scale = varGamma & any(nu) & (index == 2)))
+}
+
+#' Whether a parameter vector lies in the parameter space
+#' @description
+#' The check behind the safety net in \code{\link{trust_region_loop}}: every log-scale
+#' parameter has to map to a positive, finite value, and the Variance gamma shape `nu` has
+#' to exceed -1/2. The optimizer's scale already keeps a free `nu` above -1/2, except that
+#' below `log(nu + 1/2)` of about -37, `nu + 1/2` is too small to represent next to 1/2 and
+#' `nu` rounds to -1/2 itself. The positive parameters can likewise round to 0 or
+#' overflow. None of that is expected in a fit, and this is what keeps it from ending one.
+#'
+#' @param params Full parameter vector on the model scale.
+#' @param kernelType Which cluster process the parameters belong to, `"thomas"` or
+#' `"varGamma"`.
+#' @param nu.max Largest `nu` allowed. Only used for `kernelType = "varGamma"`.
+#'
+#' @return `TRUE` or `FALSE`.
+params_in_range <- function(params, kernelType = "thomas", nu.max = Inf){
+  positive <- exp(params[1:3])
+  in_range <- all(is.finite(params)) && all(is.finite(positive) & (positive > 0))
+  if(identical(kernelType, "varGamma")){
+    in_range <- in_range && (params[4] > -1/2) && (params[4] <= nu.max)
+  }
+  return(in_range)
 }
 
 #' Simulation step in trust region optimization
