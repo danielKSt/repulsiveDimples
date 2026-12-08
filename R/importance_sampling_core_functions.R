@@ -108,7 +108,7 @@ K_lambda_importance_sampling <- function(w_is, K_lambda_baseline, r_vec = NULL,
   }
 
   K_res$trans <- K_lambda_baseline[[1]]$trans*w_is[1]
-  for (i in 2:length(K_lambda_baseline)) {
+  for (i in seq_along(K_lambda_baseline)[-1]) {
     K_res$trans <- K_res$trans + K_lambda_baseline[[i]]$trans*w_is[i]
   }
   if(!normalized){
